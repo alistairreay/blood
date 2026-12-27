@@ -39,9 +39,9 @@ pub fn c_abi_name(a: CAbi) -> str {
 
 /// How a C record crosses a call. `Hfa` is one to four same floats or short vectors in float
 /// registers; `Wide` a 16-byte aligned record of up to 16 bytes as one `i128` (an even register
-/// pair); `Word` up to 8 bytes in one word; `Pair` up to 16 in two; `Eightbytes` SysV's one or
+/// pair); `Word` an AAPCS64 word or AAPCS32 argument words; `Pair` up to 16 in two; `Eightbytes` SysV's one or
 /// two `INTEGER`/`SSE` eightbytes; `Scalar` the exact scalar or short vector the record is, or a
-/// Win64 GPR; `Memory` a caller copy behind a plain pointer; and `ByVal` that same copy with a
+/// Win64 GPR or AAPCS32 result in r0; `Memory` a caller copy or indirect result; and `ByVal` a copy with a
 /// `byval` attribute the callee reads in place. `ZeroSized` is a record with no bytes in any
 /// register class (size 0, or only SysV `NO_CLASS` eightbytes): it crosses as no argument at all
 /// and returns `void`, never an `i0`.
@@ -1808,9 +1808,8 @@ pub fn for_fn_type(m: BirModule, mut memo: AbiMemo, params: Vec<BirFnParam>, ret
     for_signature(m, mut memo, param_tys, ret, false)
 }
 
-/// Whether AAPCS64 passes homogeneous float/vector aggregates in FP/SIMD registers (`Allow`)
-/// or forces them into integer GPR words / indirect memory (`Gpr`, required on ARM64 Windows
-/// for every parameter of a variadic C function).
+/// Variadic calls use `Gpr` for all parameters on Windows ARM64 and for both
+/// parameters and results on AAPCS32. Fixed signatures use `Allow`.
 @derive(Copy)
 pub enum AapcsHfa { Allow, Gpr }
 
@@ -1847,7 +1846,7 @@ pub fn bir_unwrap_transparent_record(m: BirModule, memo: AbiMemo, def: u32) -> O
     }
 }
 
-/// Unadjusted alignment of C record `def` for AAPCS64 C.8: the maximum alignment of its direct
+/// Unadjusted alignment of C record `def` for AAPCS: the maximum alignment of its direct
 /// members (including per-field `@align`), ignoring the record's own `@align`. Unwraps
 /// `@repr(transparent)` record wrappers via [[compiler.bir_unwrap_transparent_record]] to match
 /// their bare C `typedef`.
@@ -1874,13 +1873,17 @@ pub fn aapcs_unadjusted_align(m: BirModule, mut memo: AbiMemo, def: u32) -> u64 
     1u64
 }
 
+priv fn aapcs_homogeneous(l: TypeLayout, s: Leaves, hfa: AapcsHfa) -> bool {
+    hfa is .Allow && s.hfa && s.count >= 1 && s.count <= 4 && s.count * s.size == l.size
+}
+
 /// Classify a complete layout for AAPCS64 (no padding may separate the one to four equal floats
 /// or equal-width short vectors), using `wide_align` for the C.8 `CPass.Wide` (`i128`) check:
 /// pass `l.align` under `AapcsAlign.Declared` (Darwin, Windows ARM64) or `aapcs_unadjusted_align`
 /// under `AapcsAlign.Unadjusted` (Linux ARM64).
 pub fn aapcs_pass_aligned(l: TypeLayout, s: Leaves, hfa: AapcsHfa, wide_align: u64) -> CPass {
     if l.size == 0 { CPass.ZeroSized }
-    else if hfa is AapcsHfa.Allow && s.hfa && s.count >= 1 && s.count <= 4 && s.count * s.size == l.size { CPass.Hfa }
+    else if aapcs_homogeneous(l, s, hfa) { CPass.Hfa }
     else if wide_align >= 16 && l.size <= 16 { CPass.Wide }
     else if l.size <= 8 { CPass.Word }
     else if l.size <= 16 { CPass.Pair }

@@ -367,8 +367,9 @@ priv fn st_worker_probe(id: u64, count: u64) {
 
 @c_fn("blood_rt_slab_torture_pthread_entry")
 @overflow(trap)
-priv fn blood_rt_slab_torture_pthread_entry(arg: u64) -> u64 {
-    if arg == 0u64 { return 0u64 }
+priv fn blood_rt_slab_torture_pthread_entry(native: std.ffi.CSize) -> std.ffi.CSize {
+    let arg = native.to_u64()
+    if arg == 0u64 { return std.ffi.CSize.from_u64(0) }
     let kind: u64 = rt_load_u64(arg, ST_A_KIND)
     let id: u64 = rt_load_u64(arg, ST_A_ID)
     let n: u64 = rt_load_u64(arg, ST_A_N)
@@ -393,12 +394,12 @@ priv fn blood_rt_slab_torture_pthread_entry(arg: u64) -> u64 {
     // Foreign raw threads in Program mode lack a pthread_key destructor, so flush explicitly.
     buf_flush()
     assert tls_get(TLS_BUF_EXT) == 0u64
-    0u64
+    std.ffi.CSize.from_u64(0)
 }
 
 @overflow(trap)
 priv fn st_spawn(arg: u64) -> u64 {
-    if false { let _ = blood_rt_slab_torture_pthread_entry(0u64) }
+    if false { let _ = blood_rt_slab_torture_pthread_entry(std.ffi.CSize.from_u64(0)) }
     let entry: u64 = std.ffi.CFn.raw(provide { StSlabTortureSym } { StSlabTortureSym.entry() })
     let attr_mem: u64 = rt_alloc_host(THREAD_ATTR_BYTES)
     assert attr_mem != 0u64
@@ -406,8 +407,8 @@ priv fn st_spawn(arg: u64) -> u64 {
     provide { ThreadSys, ThreadAttrSys } {
         let attr: ThreadPtr = thread_ptr(attr_mem)
         assert ThreadAttrSys.init(attr) == 0i32
-        assert ThreadAttrSys.stack(attr, ST_STACK_BYTES) == 0i32
-        assert ThreadAttrSys.guard(attr, WORKER_GUARD_BYTES) == 0i32
+        assert ThreadAttrSys.stack(attr, std.ffi.CSize.from_u64(ST_STACK_BYTES)) == 0i32
+        assert ThreadAttrSys.guard(attr, std.ffi.CSize.from_u64(WORKER_GUARD_BYTES)) == 0i32
         let opts: std.Option<ThreadPtr> = std.Option<ThreadPtr>.Some { value: attr }
         let rc: i32 = ThreadSys.create(mut tid, opts, thread_ptr(entry), thread_ptr(arg))
         let _ = ThreadAttrSys.destroy(attr)

@@ -1125,6 +1125,11 @@ priv fn rt_load_u32(p: u64, off: u64) -> u64 {
 @inline(always)
 priv fn rt_ptr_bytes() -> u64 { std.mem.align_of<fn() -> u64>() }
 
+/// Linux ILP32 uses 32-bit pointers, longs and libc time_t. Blood's C scalar
+/// wrappers always occupy eight bytes internally, even on this target.
+@inline(always)
+pub fn linux_ilp32() -> bool { std.os.linux() && rt_ptr_bytes() == 4 }
+
 /// Read a slot in a C pointer vector, widening the address to a runtime word.
 @inline(always)
 priv fn rt_load_ptr(base: u64, index: u64) -> u64 {

@@ -20,7 +20,7 @@ pub shareable service std.sys.Clock default std.sys.Clock.Live {
 }
 
 /// `struct tm` as `localtime_r` fills it, kept as words: nine `int`s, then `tm_gmtoff` at byte
-/// 40 (word 5) and `tm_zone` at byte 48 on arm64 macOS and x86_64 Linux alike.
+/// 40 and `tm_zone` at byte 48 on LP64, or bytes 36 and 40 on armhf.
 @derive(Copy)
 @repr(C)
 pub struct std.sys.CTm {
@@ -32,7 +32,8 @@ pub struct std.sys.CTm {
 /// `std.sys.Clock.Live` may ask the zone.
 @target(os: "linux", os: "macos", os: "wasm")
 priv shareable extern service std.sys.ZoneSys {
-    fn localtime_r(mut t: i64, mut tm: std.sys.CTm) -> i64 = "localtime_r";
+    @target(os: "linux", os: "macos") fn localtime_r(mut t: std.ffi.CLong, mut tm: std.sys.CTm) -> Option<std.ffi.MutPtr<std.sys.CTm>> = "localtime_r"
+    @target(os: "wasm") fn localtime_wasi(mut t: i64, mut tm: std.sys.CTm) -> Option<std.ffi.MutPtr<std.sys.CTm>> = "localtime_r"
 }
 
 /// The C call `std.sys.Clock.Live.sleep` makes: `usleep` (a `useconds_t`, so std asks for at
@@ -100,9 +101,20 @@ pub layer std.sys.Clock.Live: std.sys.Clock {
         } else {
             let secs: i64 = std.i64.div_floor(t.ns, 1000000000);
             let tm: std.sys.CTm = std.sys.CTm { words: [0; 7] };
-            let ok: i64 = provide { std.sys.ZoneSys } { std.sys.ZoneSys.localtime_r(mut secs, mut tm) };
-            if ok == 0 {
+            let time32 = std.rt.linux_ilp32()
+            if time32 && secs != secs.to_i32().to_i64() { fail std.sys.io(std.sys.IoKind.Invalid, "") }
+            let ok = provide { std.sys.ZoneSys } {
+                if std.os.target() is .Wasm {
+                    std.sys.ZoneSys.localtime_wasi(mut secs, mut tm)
+                } else {
+                    let t_sec = std.ffi.CLong.from_i64(secs)
+                    std.sys.ZoneSys.localtime_r(mut t_sec, mut tm)
+                }
+            }
+            if ok is .None {
                 fail std.sys.io(std.sys.IoKind.Invalid, "")
+            } else if time32 {
+                tm.words[4] >> 32
             } else {
                 tm.words[5]
             }

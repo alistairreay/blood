@@ -1297,9 +1297,10 @@ priv shareable extern service RtBufNopThreadSym {
 /// A no-op C pthread start routine: touches no Blood runtime state, just returns null.
 @c_fn("rt_buf_test_nop_pthread_entry")
 @overflow(wrap)
-priv fn rt_buf_test_nop_pthread_entry(arg: u64) -> u64 {
+priv fn rt_buf_test_nop_pthread_entry(native: std.ffi.CSize) -> std.ffi.CSize {
+    let arg = native.to_u64()
     let _ = arg;
-    0u64
+    std.ffi.CSize.from_u64(0)
 }
 
 /// Mutates live `environ` (`BLOOD_THREADS=77`, `BLOOD_RT_SCRUB=1`) while still single-threaded,
@@ -1319,7 +1320,7 @@ priv fn rt_buf_test_mt_latch() {
         let set_scrub: i32 = provide { RtBufEnvSys } { RtBufEnvSys.setenv("BLOOD_RT_SCRUB", "1", 1i32) };
         assert set_scrub == 0i32
     }
-    if false { let _ = rt_buf_test_nop_pthread_entry(0u64) }
+    if false { let _ = rt_buf_test_nop_pthread_entry(std.ffi.CSize.from_u64(0)) }
     let entry: u64 = std.ffi.CFn.raw(provide { RtBufNopThreadSym } { RtBufNopThreadSym.entry() })
     let tid: u64 = 0u64
     let rc: i32 = provide { ThreadSys } {

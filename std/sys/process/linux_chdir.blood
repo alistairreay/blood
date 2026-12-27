@@ -431,6 +431,22 @@ priv fn fork_read_child_errno(err_read: i32, child_pid: i32) -> i32 needs { std.
     if code > 0i32 { code } else { std.os.EIO }
 }
 
+/// Build a NULL-terminated char ** before fork. Pack two 32-bit pointers
+/// per aligned storage word on little-endian armhf, including a zero tail.
+priv fn fork_c_vector(base: u64, offsets: Vec<u64>) -> Vec<u64> {
+    if std.rt.linux_ilp32() {
+        let words = Vec.filled<u64>(offsets.len() / 2 + 1, 0)
+        for i in 0..offsets.len() {
+            words[i / 2] = words[i / 2] | ((base + offsets[i]) << ((i % 2) * 32))
+        }
+        return words
+    }
+    let words = Vec.with_capacity<u64>(offsets.len() + 1)
+    for off in offsets { words.push(base + off) }
+    words.push(0)
+    words
+}
+
 /// Returns a `LinuxForkFds` holding no open descriptors.
 priv fn linux_fork_fds_closed() -> LinuxForkFds {
     LinuxForkFds {
@@ -568,12 +584,9 @@ priv fn linux_fork_exec_prepared(
         Option.None => linux_append_path_candidates(mut buf, mut cand_offs, cmd.program, Option.None),
     };
     let base: u64 = fork_u8_slice_ptr(buf.view_of());
-    let argv_ptrs: Vec<u64> = Vec.with_capacity(argv_offs.len() + 1u64);
-    for i in 0u64..argv_offs.len() { argv_ptrs.push(base + argv_offs[i]) }
-    argv_ptrs.push(0u64);
-    let envp_ptrs: Vec<u64> = Vec.with_capacity(envp_offs.len() + 1u64);
-    for i in 0u64..envp_offs.len() { envp_ptrs.push(base + envp_offs[i]) }
-    envp_ptrs.push(0u64);
+    let argv_ptrs = fork_c_vector(base, argv_offs)
+    let envp_ptrs = fork_c_vector(base, envp_offs)
+    // The candidate list stays private to Blood and is read with fork_load_u64.
     let cand_ptrs: Vec<u64> = Vec.with_capacity(cand_offs.len() + 1u64);
     for i in 0u64..cand_offs.len() { cand_ptrs.push(base + cand_offs[i]) }
     cand_ptrs.push(0u64);

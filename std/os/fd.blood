@@ -33,30 +33,94 @@ pub shareable extern service std.os.FdAtSys {
     @target(os: "linux", os: "macos", os: "wasm") fn openat(dirfd: i32, name: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "openat";
     @target(os: "linux", os: "macos", os: "wasm") priv fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
     @target(os: "linux", os: "macos", os: "wasm") fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
-    @target(os: "linux", os: "macos", os: "wasm") fn pread(fd: i32, mut buf: [u8], offset: i64) -> i64 fails { std.os.Errno } = "pread";
+    @target(os: "macos", os: "wasm") priv fn pread_native(fd: i32, mut buf: [u8], offset: i64) -> std.ffi.CSsize fails { std.os.Errno } = "pread"
+    @target(os: "linux") priv fn pread_large(fd: i32, mut buf: [u8], offset: i64) -> std.ffi.CSsize fails { std.os.Errno } = "pread64"
     @target(os: "linux", os: "macos", os: "wasm") fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
-    @target(os: "linux", os: "macos", os: "wasm") fn pwrite(fd: i32, buf: [u8], offset: i64) -> i64 fails { std.os.Errno } = "pwrite";
-    @target(os: "linux", os: "macos", os: "wasm") fn lseek(fd: i32, offset: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek";
-    @target(os: "linux", os: "macos", os: "wasm") fn stat(path: str, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "stat";
-    @target(os: "linux", os: "macos", os: "wasm") fn fstat(fd: i32, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "fstat";
-    @target(os: "linux", os: "macos", os: "wasm") fn fstatat(dirfd: i32, name: std.ffi.CStr, mut st: std.sys.CStat, flags: i32) -> i32 fails { std.os.Errno } = "fstatat";
+    @target(os: "linux", os: "macos", os: "wasm") priv fn pwrite_native(fd: i32, buf: [u8], offset: std.ffi.COff) -> std.ffi.CSsize fails { std.os.Errno } = "pwrite"
+    @target(os: "linux") priv fn pwrite_large(fd: i32, buf: [u8], offset: i64) -> std.ffi.CSsize fails { std.os.Errno } = "pwrite64"
+    @target(os: "linux", os: "macos", os: "wasm") priv fn lseek_native(fd: i32, offset: std.ffi.COff, whence: i32) -> std.ffi.COff fails { std.os.Errno } = "lseek"
+    @target(os: "linux") priv fn lseek_large(fd: i32, offset: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek64"
+    @target(os: "linux", os: "macos", os: "wasm") priv fn stat_native(path: str, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "stat"
+    @target(os: "linux") priv fn stat_large(path: str, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "stat64"
+    @target(os: "linux", os: "macos", os: "wasm") priv fn fstat_native(fd: i32, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "fstat"
+    @target(os: "linux") priv fn fstat_large(fd: i32, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "fstat64"
+    @target(os: "linux", os: "macos", os: "wasm") priv fn fstatat_native(dirfd: i32, name: std.ffi.CStr, mut st: std.sys.CStat, flags: i32) -> i32 fails { std.os.Errno } = "fstatat"
+    @target(os: "linux") priv fn fstatat_large(dirfd: i32, name: std.ffi.CStr, mut st: std.sys.CStat, flags: i32) -> i32 fails { std.os.Errno } = "fstatat64"
     @target(os: "macos") fn getdirentries(fd: i32, mut buf: [u8], mut base: std.sys.DirSeek) -> i64 fails { std.os.Errno } = "__getdirentries64";
+    @target(os: "linux") priv fn getrlimit_large(resource: i32, mut rlim: RlimitBuf) -> i32 fails { std.os.Errno } = "getrlimit64"
+    @target(os: "linux") priv fn setrlimit_large(resource: i32, rlim: RlimitBuf) -> i32 fails { std.os.Errno } = "setrlimit64"
     @target(os: "linux", os: "macos", os: "wasm") priv fn getrlimit(resource: i32, mut rlim: RlimitBuf) -> i32 fails { std.os.Errno } = "getrlimit";
     @target(os: "linux", os: "macos") priv fn setrlimit(resource: i32, rlim: RlimitBuf) -> i32 fails { std.os.Errno } = "setrlimit";
     @target(os: "linux", os: "macos", os: "wasm") priv fn openat_cpath(dirfd: i32, path: RawCPath, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "openat";
     @target(os: "linux", os: "macos", os: "wasm") priv fn mkdirat_cpath(dirfd: i32, path: RawCPath, mode: u32) -> i32 fails { std.os.Errno } = "mkdirat";
+    @target(os: "linux") priv fn fstatat_large_cpath(dirfd: i32, path: RawCPath, mut st: std.sys.CStat, flags: i32) -> i32 fails { std.os.Errno } = "fstatat64"
     @target(os: "linux", os: "macos", os: "wasm") priv fn fstatat_cpath(dirfd: i32, path: RawCPath, mut st: std.sys.CStat, flags: i32) -> i32 fails { std.os.Errno } = "fstatat";
     @target(os: "linux", os: "macos") priv fn faccessat_cpath(dirfd: i32, path: RawCPath, mode: i32, flags: i32) -> i32 fails { std.os.Errno } = "faccessat";
     @target(os: "linux", os: "macos", os: "wasm") priv fn unlinkat_cpath(dirfd: i32, path: RawCPath, flags: i32) -> i32 fails { std.os.Errno } = "unlinkat";
     @target(os: "linux", os: "macos", os: "wasm") priv fn linkat_cpath(olddir: i32, oldpath: RawCPath, newdir: i32, newpath: RawCPath, flags: i32) -> i32 fails { std.os.Errno } = "linkat";
     @target(os: "linux", os: "macos") priv fn renameat_cpath(olddir: i32, oldpath: RawCPath, newdir: i32, newpath: RawCPath) -> i32 fails { std.os.Errno } = "renameat";
-    @target(os: "linux", os: "macos") priv fn readlinkat_cpath(dirfd: i32, path: RawCPath, mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlinkat";
+    @target(os: "linux", os: "macos") priv fn readlinkat_cpath(dirfd: i32, path: RawCPath, mut buf: [u8]) -> std.ffi.CSsize fails { std.os.Errno } = "readlinkat";
     @target(os: "linux", os: "macos") priv fn symlinkat_cpath(target: RawCPath, newdir: i32, linkpath: RawCPath) -> i32 fails { std.os.Errno } = "symlinkat";
     @target(os: "linux", os: "macos") priv fn futimens_sys(fd: i32, times: std.os.FileTimes) -> i32 fails { std.os.Errno } = "futimens";
     @target(os: "linux", os: "macos") priv fn utimensat_cpath(dirfd: i32, path: RawCPath, times: std.os.FileTimes, flags: i32) -> i32 fails { std.os.Errno } = "utimensat";
-    @target(os: "linux") priv fn getdents64_sys(nr: i64, ...fd: i64, @ptr mut buf: [u8], count: u64) -> i64 fails { std.os.Errno } = "syscall"
-    @target(os: "linux") priv fn statx_sys(nr: i64, ...dirfd: i64, path: RawCPath, flags: i64, mask: i64, mut stx: std.os.StatxBuf) -> i64 fails { std.os.Errno } = "syscall";
-    @target(os: "linux") priv fn fstatfs_sys(nr: i64, ...fd: i64, mut sfs: LinuxStatfsBuf) -> i64 fails { std.os.Errno } = "syscall";
+    @target(os: "linux") priv fn getdents64_sys(nr: std.ffi.CLong, ...fd: std.ffi.CLong, @ptr mut buf: [u8], count: std.ffi.CSize) -> std.ffi.CLong fails { std.os.Errno } = "syscall"
+    @target(os: "linux") priv fn statx_sys(nr: std.ffi.CLong, ...dirfd: std.ffi.CLong, path: RawCPath, flags: i32, mask: u32, mut stx: std.os.StatxBuf) -> std.ffi.CLong fails { std.os.Errno } = "syscall";
+    @target(os: "linux") priv fn fstatfs_sys(nr: std.ffi.CLong, ...fd: std.ffi.CLong, mut sfs: LinuxStatfsBuf) -> std.ffi.CLong fails { std.os.Errno } = "syscall";
+}
+
+/// ILP32 glibc's unsuffixed off_t and ino_t are 32-bit. Use the large-file
+/// interfaces together so every path and descriptor yields the same CStat.
+pub fn std.os.FdAtSys.pread(fd: i32, mut buf: [u8], offset: i64) -> i64 needs { std.os.FdAtSys } fails { std.os.Errno } {
+    if std.os.linux() {
+        std.os.FdAtSys.pread_large(fd, mut buf, offset)?.to_i64()
+    } else {
+        std.os.FdAtSys.pread_native(fd, mut buf, offset)?.to_i64()
+    }
+}
+
+pub fn std.os.FdAtSys.pwrite(fd: i32, buf: [u8], offset: i64) -> i64 needs { std.os.FdAtSys } fails { std.os.Errno } {
+    if std.rt.linux_ilp32() {
+        std.os.FdAtSys.pwrite_large(fd, buf, offset)?.to_i64()
+    } else {
+        std.os.FdAtSys.pwrite_native(fd, buf, std.ffi.COff.from_i64(offset))?.to_i64()
+    }
+}
+
+pub fn std.os.FdAtSys.lseek(fd: i32, offset: i64, whence: i32) -> i64 needs { std.os.FdAtSys } fails { std.os.Errno } {
+    if std.rt.linux_ilp32() {
+        std.os.FdAtSys.lseek_large(fd, offset, whence)?
+    } else {
+        std.os.FdAtSys.lseek_native(fd, std.ffi.COff.from_i64(offset), whence)?.to_i64()
+    }
+}
+
+pub fn std.os.FdAtSys.stat(path: str, mut st: std.sys.CStat) -> i32 needs { std.os.FdAtSys } fails { std.os.Errno } {
+    if std.rt.linux_ilp32() {
+        std.os.FdAtSys.stat_large(path, mut st)?
+    } else {
+        std.os.FdAtSys.stat_native(path, mut st)?
+    }
+}
+
+pub fn std.os.FdAtSys.fstat(fd: i32, mut st: std.sys.CStat) -> i32 needs { std.os.FdAtSys } fails { std.os.Errno } {
+    if std.rt.linux_ilp32() {
+        std.os.FdAtSys.fstat_large(fd, mut st)?
+    } else {
+        std.os.FdAtSys.fstat_native(fd, mut st)?
+    }
+}
+
+pub fn std.os.FdAtSys.fstatat(dirfd: i32, name: std.ffi.CStr, mut st: std.sys.CStat, flags: i32) -> i32 needs { std.os.FdAtSys } fails { std.os.Errno } {
+    if std.rt.linux_ilp32() {
+        std.os.FdAtSys.fstatat_large(dirfd, name, mut st, flags)?
+    } else {
+        std.os.FdAtSys.fstatat_native(dirfd, name, mut st, flags)?
+    }
+}
+
+@inline
+priv fn large_file_flag() -> i32 {
+    if std.rt.linux_ilp32() { 0x20000 } else { 0 }
 }
 
 /// `AT_FDCWD` for `*at(2)`: `-100` (Linux) or `-2` (Darwin).
@@ -94,7 +158,9 @@ pub fn std.os.getdents64(fd: i32, mut buf: [u8]) -> i64 needs { std.os.FdAtSys }
     if raw_count == 0 { fail std.os.Errno { code: std.os.EINVAL } }
     // Linux getdents64 takes an unsigned int count; clamp to INT_MAX like glibc so a >= 4 GiB slice never truncates to 0.
     let count: u64 = if raw_count > 2147483647u64 { 2147483647u64 } else { raw_count }
-    std.os.FdAtSys.getdents64_sys(nr, fd.to_i64(), mut buf, count)?
+    std.os.FdAtSys.getdents64_sys(
+        std.ffi.CLong.from_i64(nr), std.ffi.CLong.from_i64(fd.to_i64()), mut buf, std.ffi.CSize.from_u64(count),
+    )?.to_i64()
 }
 
 priv fn write_std_raw(fd: i32, bytes: [u8], mut written: u64) fails { std.os.Errno } requires written == 0 {
@@ -143,7 +209,7 @@ priv fn open_raw(path: str, flags: i32, mode: u32) -> i32 fails { std.os.Errno }
     if std.os.target() is .Windows {
         return std.rt.win_open(path, flags, mode)?
     }
-    let open_flags: i32 = flags | std.os.O_CLOEXEC
+    let open_flags: i32 = flags | std.os.O_CLOEXEC | large_file_flag()
     provide { std.os.FdAtSys } {
         retry_eintr<i32>({ => try std.os.FdAtSys.open(path, open_flags, mode) })?
     }

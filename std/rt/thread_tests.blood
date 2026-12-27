@@ -585,7 +585,7 @@ priv fn thread_test_check_linux_stack_min_child() -> u8 {
     if tag == LINUX_SA_ABI_UNKNOWN { return 2 }
     if linux_sigaction_abi_load() != tag { return 3 }
     let .Some(key) = thread_linux_stack_min_key(tag) else { return 4 }
-    let sys_raw = provide { ThreadSys } { ThreadSys.config(key) }
+    let sys_raw = provide { ThreadSys } { ThreadSys.config(key).to_i64() }
     // musl reports PTHREAD_STACK_MIN = 2048, below Blood's 16 KiB floor; require only a positive
     // libc value here and enforce the architecture floor on the resolved stack size below.
     if sys_raw <= 0 { return 5 }
@@ -599,6 +599,13 @@ priv fn thread_test_check_linux_stack_min_child() -> u8 {
     atomic_store_at(slot, LINUX_SA_ABI_BIONIC, .Release)
     if linux_sigaction_abi() != LINUX_SA_ABI_BIONIC { return 8 }
     0
+}
+
+test "pthread stack rounding stays within the host size_t" {
+    assert thread_clamp_and_round(0xffff_f000, 1, 4096) == Option.Some(0xffff_f000u64)
+    let next = thread_clamp_and_round(0xffff_f001, 1, 4096)
+    if linux_ilp32() { assert next is .None }
+    else { assert next == Option.Some(0x1_0000_0000u64) }
 }
 
 test "Linux stack-minimum sysconf key distinguishes glibc/musl, Bionic, and unknown ABI" {
@@ -621,7 +628,7 @@ test "thread_join traps with TRAP_DEADLOCK on self-join after THREAD_DONE_OFF is
             if std.os.target() is .Windows | .Wasm { return }
             let scratch = ThreadTestCbScratch { words: [0; 10] }
             let cb = thread_test_cb_scratch_addr(scratch)
-            let self_tid = provide { ThreadSys } { ThreadSys.self_id() }
+            let self_tid = provide { ThreadSys } { ThreadSys.self_id().to_u64() }
             rt_store_u64(cb, THREAD_OS_HANDLE_OFF, self_tid)
             rt_store_u64(cb, THREAD_OS_TID_OFF, self_tid)
             atomic_store_at<u32>(cb + THREAD_DONE_OFF, 1, .Release)

@@ -24,8 +24,9 @@ priv shareable extern service LdTestThreadSym {
 /// `G_LOCK` briefly, `3` hammer mutexes until `stop != 0`, `4` lock with `POOL_WORKER_BIT` set).
 @c_fn("ld_test_pthread_entry")
 @overflow(wrap)
-priv fn ld_test_pthread_entry(arg: u64) -> u64 {
-    if arg == 0u64 { return 0u64 }
+priv fn ld_test_pthread_entry(native: std.ffi.CSize) -> std.ffi.CSize {
+    let arg = native.to_u64()
+    if arg == 0u64 { return std.ffi.CSize.from_u64(0) }
     let kind: u64 = rt_load_u64(arg, 0u64);
     let a: u64 = rt_load_u64(arg, 16u64);
     let b: u64 = rt_load_u64(arg, 24u64);
@@ -91,11 +92,11 @@ priv fn ld_test_pthread_entry(arg: u64) -> u64 {
             i = i + 1u64;
         }
     }
-    0u64
+    std.ffi.CSize.from_u64(0)
 }
 
 priv fn ld_spawn_thread(arg: u64) -> u64 {
-    if false { let _ = ld_test_pthread_entry(0u64) }
+    if false { let _ = ld_test_pthread_entry(std.ffi.CSize.from_u64(0)) }
     let entry: u64 = std.ffi.CFn.raw(provide { LdTestThreadSym } { LdTestThreadSym.entry() });
     let tid: u64 = 0u64;
     let rc: i32 = provide { ThreadSys } { ThreadSys.create(mut tid, std.Option.None, thread_ptr(entry), thread_ptr(arg)) };
@@ -1737,7 +1738,7 @@ test "lockdep sweeps stale parent-PID READY latch with held G_LOCK across fork" 
             assert tls_get(TLS_LOCKDEP) == LOCKDEP_TLS_OFF && ld_u32(g, G_LOCK) == 1u32;
 
             std.rt.atomic_store_at<u32>(root_at(ROOT_LOCKDEP_STATE), stale, std.sync.Ordering.Release);
-            lockdep_tls_dtor(tp);
+            lockdep_tls_dtor(std.ffi.CSize.from_u64(tp));
             assert std.rt.atomic_load_at<u32>(root_at(ROOT_LOCKDEP_STATE), std.sync.Ordering.Acquire) == LD_STATE_OFF_GRAPH;
             assert ld_u32(g, G_LOCK) == 1u32;
 
@@ -1819,7 +1820,7 @@ test "lockdep guards G_LOCK_OWNER and TS_IN_LOCKDEP across init, retire, release
             lockdep_retire_on(g, 0xC4000u64);
             lockdep_retire_range_on(g, 0xC4000u64, 32u64);
             lockdep_thread_exit();
-            lockdep_tls_dtor(ts);
+            lockdep_tls_dtor(std.ffi.CSize.from_u64(ts));
             assert std.rt.atomic_load_at<u64>(ts + TS_IN_LOCKDEP, std.sync.Ordering.Acquire) == 1u64;
             assert tls_get(TLS_LOCKDEP) == ts && ld_u32(g, G_TLS_LIVE) == 1u32 && ld_u32(g, G_NODE_LIVE) == 2u32;
             rt_store_u64(ts, TS_IN_LOCKDEP, 0u64);
@@ -1852,8 +1853,8 @@ test "lockdep guards G_LOCK_OWNER and TS_IN_LOCKDEP across init, retire, release
             tls_set(TLS_LOCKDEP, 0u64);
             let ts2: u64 = lockdep_init_thread();
             assert ts2 == ts && std.rt.atomic_load_at<u64>(ts2 + TS_IN_LOCKDEP, std.sync.Ordering.Acquire) == 0u64;
-            lockdep_tls_dtor(ts2);
-            lockdep_tls_dtor(ts2);
+            lockdep_tls_dtor(std.ffi.CSize.from_u64(ts2));
+            lockdep_tls_dtor(std.ffi.CSize.from_u64(ts2));
             assert tls_get(TLS_LOCKDEP) == LOCKDEP_TLS_OFF && ld_u32(g, G_TLS_LIVE) == 0u32;
             assert ld_u32(ts2, TS_IN_USE) == 0u32 && std.rt.atomic_load_at<u64>(ts2 + TS_IN_LOCKDEP, std.sync.Ordering.Acquire) == 0u64;
             assert std.rt.atomic_load_at<u64>(g + G_LOCK_OWNER, std.sync.Ordering.Acquire) == 0u64;

@@ -215,6 +215,17 @@ test "ktls loopback round-trip and raw TLS 1.3 wire header on Linux when tls mod
 
 test "ktls_parse_record_type_cmsg walks aligned cmsg lists and rejects truncated headers" {
     let raw: [u8; 64] = [0u8; 64]
+    if std.rt.linux_ilp32() {
+        std.bytes.store_u32_le_slice(mut raw, 0, 13)
+        std.bytes.store_u32_le_slice(mut raw, 4, 1)
+        std.bytes.store_u32_le_slice(mut raw, 16, 13)
+        std.bytes.store_u32_le_slice(mut raw, 20, 282)
+        std.bytes.store_u32_le_slice(mut raw, 24, 2)
+        raw[28] = std.os.TLS_RECORD_HANDSHAKE
+        assert std.os.ktls_parse_record_type_cmsg(raw, 32) == .Some(std.os.TLS_RECORD_HANDSHAKE)
+        assert std.os.ktls_parse_record_type_cmsg(raw, 28) == .None
+        return
+    }
     // First cmsg: unrelated level=1 (SOL_SOCKET), type=2, len=17 -> padded to 24.
     std.bytes.store_u64_le_slice(mut raw, 0u64, 17u64)
     std.bytes.store_u32_le_slice(mut raw, 8u64, 1u32)

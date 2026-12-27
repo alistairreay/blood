@@ -78,7 +78,7 @@ priv fn with_cpath_bytes<R>(rel: [u8], f: |RawCPath| -> R fails E) -> R fails { 
 
 priv fn std.os.openat_cpath_raw(raw_dir: i32, p: RawCPath, flags: i32, mode: u32) -> i32 fails { std.os.Errno } {
     if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
-    let open_flags: i32 = flags | std.os.O_CLOEXEC
+    let open_flags: i32 = flags | std.os.O_CLOEXEC | large_file_flag()
     provide { std.os.FdAtSys } {
         retry_eintr<i32>({ => try std.os.FdAtSys.openat_cpath(raw_dir, p, open_flags, mode) })?
     }
@@ -95,7 +95,11 @@ priv fn std.os.fstatat_cpath_raw(raw_dir: i32, p: RawCPath, mut st: std.sys.CSta
     if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
     provide { std.os.FdAtSys } {
         let _ = retry_eintr<i32>({ =>
-            try std.os.FdAtSys.fstatat_cpath(raw_dir, p, mut st, flags)
+            if std.rt.linux_ilp32() {
+                try std.os.FdAtSys.fstatat_large_cpath(raw_dir, p, mut st, flags)
+            } else {
+                try std.os.FdAtSys.fstatat_cpath(raw_dir, p, mut st, flags)
+            }
         })?
     }
 }
@@ -138,7 +142,7 @@ priv fn std.os.renameat_cpath_raw(old_dir: i32, old_p: RawCPath, new_dir: i32, n
 priv fn std.os.readlinkat_cpath_raw(raw_dir: i32, p: RawCPath, mut buf: [u8]) -> u64 fails { std.os.Errno } {
     if std.os.target() is .Windows | .Wasm { fail std.os.Errno { code: std.os.ENOSYS } }
     provide { std.os.FdAtSys } {
-        retry_eintr<i64>({ => try std.os.FdAtSys.readlinkat_cpath(raw_dir, p, mut buf) })?.to_u64()
+        retry_eintr<std.ffi.CSsize>({ => try std.os.FdAtSys.readlinkat_cpath(raw_dir, p, mut buf) })?.to_i64().to_u64()
     }
 }
 
@@ -151,9 +155,10 @@ priv fn std.os.symlinkat_cpath_raw(target: RawCPath, raw_dir: i32, p: RawCPath) 
 
 priv fn std.os.utimensat_cpath_raw(raw_dir: i32, p: RawCPath, times: std.os.FileTimes, flags: i32) fails { std.os.Errno } {
     if std.os.target() is .Windows | .Wasm { fail std.os.Errno { code: std.os.ENOSYS } }
+    let native = native_file_times(times)?
     provide { std.os.FdAtSys } {
         let _ = retry_eintr<i32>({ =>
-            try std.os.FdAtSys.utimensat_cpath(raw_dir, p, times, flags)
+            try std.os.FdAtSys.utimensat_cpath(raw_dir, p, native, flags)
         })?
     }
 }
@@ -161,9 +166,10 @@ priv fn std.os.utimensat_cpath_raw(raw_dir: i32, p: RawCPath, times: std.os.File
 priv fn std.os.statx_cpath_raw(raw_dir: i32, p: RawCPath, flags: i32, mask: u32, mut stx: std.os.StatxBuf) fails { std.os.Errno } {
     if !std.os.linux() { fail std.os.Errno { code: std.os.ENOSYS } }
     if !linux_statx_allowed() { fail std.os.Errno { code: std.os.ENOSYS } }
-    let (nr, dfd, fl, mk) = (nr_statx(), raw_dir.to_i64(), flags.to_i64(), mask.to_i64())
+    let nr = std.ffi.CLong.from_i64(nr_statx())
+    let dfd = std.ffi.CLong.from_i64(raw_dir.to_i64())
     provide { std.os.FdAtSys } {
-        let _ = retry_eintr<i64>({ => try std.os.FdAtSys.statx_sys(nr, dfd, p, fl, mk, mut stx) })?
+        let _ = retry_eintr<std.ffi.CLong>({ => try std.os.FdAtSys.statx_sys(nr, dfd, p, flags, mask, mut stx) })?
     }
 }
 

@@ -3,7 +3,7 @@ namespace std;
 
 @derive(Copy)
 @repr(C)
-priv struct LinuxStatfsBuf { f_type: i64, rest: [i64; 19] }
+priv struct LinuxStatfsBuf { priv words: [u64; 20] }
 
 /// Fixed-width 256-byte Linux `struct statx` UAPI buffer (`<linux/stat.h>`). Pure integer fields
 /// keep foreign tag validation zero-cost on every `statx(2)` call.
@@ -89,7 +89,7 @@ priv fn nr_fstatfs() -> i64 {
 
 priv fn std.os.fstatfs_once(nr: i64, raw: i64, mut sfs: LinuxStatfsBuf) fails { std.os.Errno } {
     if !std.os.linux() { fail std.os.Errno { code: std.os.ENOSYS } }
-    provide { std.os.FdAtSys } { let _ = std.os.FdAtSys.fstatfs_sys(nr, raw, mut sfs)?; () }
+    provide { std.os.FdAtSys } { let _ = std.os.FdAtSys.fstatfs_sys(std.ffi.CLong.from_i64(nr), std.ffi.CLong.from_i64(raw), mut sfs)?; () }
 }
 
 priv fn fstatfs_once(nr: i64, raw: i64, mut sfs: LinuxStatfsBuf) fails { std.os.Errno } { std.os.fstatfs_once(nr, raw, mut sfs)? }

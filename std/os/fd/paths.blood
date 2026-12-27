@@ -157,6 +157,24 @@ pub fn std.os.symlink(target: str, link: str) needs { std.os.Libc } fails { std.
     if b1.byte(target.len) != 0u8 || b2.byte(link.len) != 0u8 { fail std.os.Errno { code: std.os.EINVAL } }
 }
 
+/// Pack both time32 entries contiguously into the first 16 bytes. A negative
+/// second must not sign-extend into tv_nsec.
+priv fn file_time_word(ts: std.os.Timespec) -> i64 fails { std.os.Errno } {
+    let special = ts.nsec == std.os.UTIME_NOW || ts.nsec == std.os.UTIME_OMIT
+    if !special && (ts.sec != ts.sec.to_i32().to_i64() || ts.nsec < 0 || ts.nsec >= 1_000_000_000) {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    (ts.sec & 0xffff_ffffi64) | (ts.nsec << 32)
+}
+
+priv fn native_file_times(times: std.os.FileTimes) -> std.os.FileTimes fails { std.os.Errno } {
+    if !std.rt.linux_ilp32() { return times }
+    std.os.FileTimes {
+        access: std.os.Timespec { sec: file_time_word(times.access)?, nsec: file_time_word(times.modified)? },
+        modified: std.os.Timespec { sec: 0, nsec: 0 },
+    }
+}
+
 /// Sets access and modification timestamps on open descriptor `raw_fd` (`futimens(2)`), matching
 /// [[std.os.fchmod]]'s raw descriptor convention. Retries `EINTR` and fails `ENOSYS` on Windows
 /// and WASM.
@@ -164,8 +182,9 @@ pub fn std.os.futimens(raw_fd: i32, times: std.os.FileTimes) needs { std.os.Libc
     if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
     if std.os.target() is .Wasm { fail std.os.Errno { code: std.os.ENOSYS } }
     if raw_fd < 0 { fail std.os.Errno { code: std.os.EBADF } }
+    let native = native_file_times(times)?
     provide { std.os.FdAtSys } {
-        let _ = retry_eintr<i32>({ => try std.os.FdAtSys.futimens_sys(raw_fd, times) })?
+        let _ = retry_eintr<i32>({ => try std.os.FdAtSys.futimens_sys(raw_fd, native) })?
     }
 }
 

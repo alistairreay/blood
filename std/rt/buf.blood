@@ -1162,7 +1162,7 @@ priv struct DarwinMib3 { a: i32, b: i32, c: i32 }
 @target(os: "linux", os: "macos")
 priv shareable extern service RtPoolEnvSys {
     @target(os: "linux") priv fn open_ro(path: str, flags: i32, ...mode: u32) -> i32 = "open";
-    @target(os: "linux") priv fn open_ptr(path_ptr: u64, flags: i32, ...mode: u32) -> i32 = "open"
+    @target(os: "linux") priv fn open_ptr(path_ptr: std.rt.CStrPtr, flags: i32, ...mode: u32) -> i32 = "open"
     @target(os: "linux") priv fn read_chunk(fd: i32, mut buf: PoolEnvChunk, len: u64) -> i64 = "read";
     @target(os: "linux") priv fn read_ptr(fd: i32, dst: u64, len: u64) -> i64 = "read"
     @target(os: "linux") priv fn close_fd(fd: i32) -> i32 = "close";
@@ -1236,7 +1236,7 @@ pub fn pool_env_run_linux(slot_a: u64, hook: (u64, u64, u64), flags: i32) -> i32
     let path_ptr = rt_load_u64(slot_a, 0)
     let fd = provide { RtPoolEnvSys } {
         if path_ptr != 0 {
-            RtPoolEnvSys.open_ptr(path_ptr, flags, 0)
+            RtPoolEnvSys.open_ptr(.Raw(path_ptr), flags, 0)
         } else {
             RtPoolEnvSys.open_ro("/proc/self/environ", flags, 0)
         }
@@ -4446,7 +4446,7 @@ priv fn prof_thread_stack_bounds(tbl: u64, rptr: u64) -> (u64, u64) {
         let addr_fp: u64 = rt_load_u64(rptr, PROF_RET_STACK_ADDR_FP);
         let size_fp: u64 = rt_load_u64(rptr, PROF_RET_STACK_SIZE_FP);
         if addr_fp != 0u64 && size_fp != 0u64 {
-            let thr: u64 = provide { ThreadSys } { ThreadSys.self_id() };
+            let thr: u64 = provide { ThreadSys } { ThreadSys.self_id().to_u64() };
             let top: u64 = provide { RtProfStack } {
                 RtProfStack.call_get_stackaddr_np(addr_fp, thr)
             };
@@ -4463,7 +4463,7 @@ priv fn prof_thread_stack_bounds(tbl: u64, rptr: u64) -> (u64, u64) {
         let stk_fp: u64 = rt_load_u64(rptr, PROF_RET_STACK_SIZE_FP);
         let dst_fp: u64 = rt_load_u64(rptr, PROF_RET_STACK_DESTROY_FP);
         if get_fp != 0u64 && stk_fp != 0u64 && dst_fp != 0u64 {
-            let thr: u64 = provide { ThreadSys } { ThreadSys.self_id() };
+            let thr: u64 = provide { ThreadSys } { ThreadSys.self_id().to_u64() };
             let attr = ProfPthreadAttr { words: [0u64; 8] };
             let ok: i32 = provide { RtProfStack } {
                 RtProfStack.call_getattr_np(get_fp, std.ffi.CSize.from_u64(thr), mut attr)

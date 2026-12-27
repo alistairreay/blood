@@ -4,7 +4,7 @@ namespace compiler;
 
 priv fn tramp_abort_block(mut out: str, m: BirModule, mut memo: EmitMemo, target: LlvmTarget, ret: CRet, rt: str, c_sret: bool, rt_mode: RtMode, embeds_eh: bool, mask_node: bool, pal: u64) fails { BodyGap } {
     let ret_ir: str = match ret {
-        CRet.Int { scalar } => "  ret ${llvm_scalar(scalar)} 0\n"
+        CRet.Int { .. } => "  ret $rt 0\n"
         CRet.Float { scalar } => "  ret ${llvm_scalar(scalar)} 0.0\n"
         CRet.Handle { .. } => "  ret ptr null\n"
         CRet.StructVal { def } if c_sret => { let a = c_aggregate(m, mut memo, target, def)?; "  call void @llvm.memset.p0.i64(ptr nonnull align ${a.align} %sret, i8 0, i64 ${a.size}, i1 false)\n  ret void\n" }
@@ -56,8 +56,15 @@ priv fn tramp_lower_params(mut t: Tramp, mut traps: TrapSiteTable, m: BirModule,
         let ty = f.params[j].ty
         match cb.params[j] {
             CParam.Int { scalar } => {
-                c_params.push("${c_incoming_scalar_param_for(target, scalar)} %p$j")
-                args.push(tramp_int_param(mut body, mut t, mut traps, m, mut memo.abi, pa, ty, scalar, j)?)
+                // CSignature represents both bool and u8 as U8. Here the
+                // callback's Blood type still distinguishes the two.
+                if target is .Armv7Linux && scalar is .U8 && ty.to_u64() < m.types.len() && m.types[ty.to_u64()] is .Bool {
+                    c_params.push("i1 ${c_incoming_bool_ext_for(target)} %p$j")
+                    args.push("i1 %p$j")
+                } else {
+                    c_params.push("${c_incoming_scalar_param_for(target, scalar)} %p$j")
+                    args.push(tramp_int_param(mut body, mut t, mut traps, m, mut memo.abi, pa, ty, scalar, j)?)
+                }
             }
             CParam.Float { scalar } => {
                 c_params.push("${llvm_scalar(scalar)} %p$j")
@@ -316,7 +323,17 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
     let TrampParams { c_params: params, args, backs, regions, body, post_disjoint } = tramp_lower_params(mut t, mut traps, m, mut memo, f, abi, cb, .Callback { ctx_mode, hide_ctx: cb.captures > 0 || is_fallible })?
     let c_sret: bool = match cb.ret { CRet.StructVal { def } => c_in_memory(c_aggregate(m, mut memo, target, def)?), _ => false }
     let sret = if c_sret { TrampSret.Indirect } else { TrampSret.Direct }
-    let (rt, ext) = tramp_lower_ret(m, mut memo, target, cb.ret, sret, mut params, mut regions, "unsupported callback result")?
+    let value_ty: Option<u32> = match f.fails {
+        .Some(value) => if value.variants[0].fields.len() > 0 { Option<u32>.Some(value.variants[0].fields[0].ty) } else { Option<u32>.None }
+        .None => Option<u32>.Some(f.return_type)
+    }
+    let bool_result = target is .Armv7Linux && cb.ret is .Int { scalar: .U8 }
+        && value_ty is .Some(ty) && ty.to_u64() < m.types.len() && m.types[ty.to_u64()] is .Bool
+    let (rt, ext) = if bool_result {
+        ("i1", "${c_bool_ext_for(target)} ")
+    } else {
+        tramp_lower_ret(m, mut memo, target, cb.ret, sret, mut params, mut regions, "unsupported callback result")?
+    }
     let ctx_val: str = match ctx_mode { CbCtxMode.CtxParam { index } => "%p$index", CbCtxMode.Tls => "%ctx" }
     let needs_tls_ctx = ctx_mode is CbCtxMode.Tls && (cb.captures > 0 || is_fallible)
     if cb.captures > 0 || is_fallible {
@@ -348,11 +365,6 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
         let at: str = match abi.params[j] { ParamAbi.UnpackedSlice { .. } => "%cv$k.p", ParamAbi.RefPtr { via: RefVia.ThinView, .. } => "%cv$k", _ => "%cw$k" }
         tramp_capture_region(mut body, mut regions, m, mut memo.abi, abi.params[j], f.params[j].ty, j, k, at, "%cv$k.l")
     }
-    let value_ty: Option<u32> = match f.fails {
-        .Some(value) => if value.variants[0].fields.len() > 0 { Option<u32>.Some(value.variants[0].fields[0].ty) } else { Option<u32>.None }
-        .None => Option<u32>.Some(f.return_type)
-    }
-
     tramp_disjoint(mut body, t, mut traps, pw, regions)
     if post_disjoint.len() > 0 { body.push(post_disjoint) }
     push_cb_cont_save_clear(mut body, mut t, mut traps, rt_mode)?
@@ -373,7 +385,7 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
     let unwind_mode = if unwind_eh { TrampUnwind.EhCleanup } else { TrampUnwind.Plain }
     let value = tramp_call(mut body, mut t, m, mut memo, f, abi, sym, move args, cb.ret, c_sret, env_ty, ctx_val, res_ty, res_al, flags, unwind_mode)?
     for b in backs { body.push(b) }
-    let result = tramp_c_value(mut body, mut t, mut traps, m, mut memo, cb.ret, value_ty, value)?
+    let result = if bool_result { value } else { tramp_c_value(mut body, mut t, mut traps, m, mut memo, cb.ret, value_ty, value)? }
     let pers: str = if embeds_eh { " personality ptr @__blood_export_personality" } else if cb_uw_eh { " personality ptr @__objc_personality_v0" } else { "" }
     let out = "define internal $ext$rt @__blood_cb_$suffix(${c_join(params)}) ${loop_align(t.looped)}#0$pers {\nentry:\n${t.allocas}$head$body"
     tramp_arena_restore(mut out, m, flags)
@@ -658,7 +670,13 @@ priv fn tramp_struct_val_param(mut body: str, mut t: Tramp, mut c_params: Vec<st
     }
     if c_in_memory(a) {
         c_params.push(if a.pass is CPass.ByVal { "${a.arg} %p$j" } else { "ptr nonnull align ${a.align} %p$j" })
-        if pa is ParamAbi.Coerced && a.size < 16 {
+        if a.pass is .ByVal && a.arg_align < a.align {
+            // AAPCS32 caps the incoming copy at 8 even for more strictly
+            // aligned Blood records. Restore its alignment before lending it.
+            tramp_alloca(mut t, "%pa$j", c_agg_type_name(m, mut memo, def)?, a.size, a.align)?
+            body.push("  call void @llvm.memcpy.p0.p0.i64(ptr nonnull align ${a.align} %pa$j, ptr nonnull align ${a.arg_align} %p$j, i64 ${a.size}, i1 false)\n")
+            "%pa$j"
+        } else if pa is ParamAbi.Coerced && a.size < 16 {
             let la: u64 = if a.align > 8 { a.align } else { 8 }
             tramp_alloca(mut t, "%pa$j", WORD_PAIR_TY, 16u64, la)?
             body.push("  store { i64, i64 } zeroinitializer, ptr %pa$j, align 8\n  call void @llvm.memcpy.p0.p0.i64(ptr nonnull align $la %pa$j, ptr nonnull align ${a.align} %p$j, i64 ${a.size}, i1 false)\n")
@@ -670,7 +688,14 @@ priv fn tramp_struct_val_param(mut body: str, mut t: Tramp, mut c_params: Vec<st
         if pa is ParamAbi.Coerced {
             let la: u64 = if a.align > 8 { a.align } else { 8 }
             tramp_alloca(mut t, "%pa$j", WORD_PAIR_TY, 16u64, la)?
-            body.push("  store { i64, i64 } zeroinitializer, ptr %pa$j, align 8\n  store ${a.ty} %p$j, ptr %pa$j, align $al\n")
+            body.push("  store { i64, i64 } zeroinitializer, ptr %pa$j, align 8\n")
+            if a.pass is .Word && a.regs > a.size && c_abi(t.target) is .Aapcs32Vfp {
+                // Keep the last word's unspecified high bytes out of the Blood pair.
+                tramp_alloca(mut t, "%words$j", a.ty, a.regs, la)?
+                body.push("  store ${a.ty} %p$j, ptr %words$j, align $la\n  call void @llvm.memcpy.p0.p0.i64(ptr nonnull align $la %pa$j, ptr nonnull align $la %words$j, i64 ${a.size}, i1 false)\n")
+            } else {
+                body.push("  store ${a.ty} %p$j, ptr %pa$j, align $al\n")
+            }
         } else {
             if a.ty == "i1" {
                 tramp_alloca(mut t, "%pa$j", "i8", 1u64, al)?
@@ -713,8 +738,8 @@ priv fn tramp_pow2_alloc_bytes(bytes: u64) -> Option<u64> {
 /// Exact LLVM `DataLayout::getTypeAllocSize` in bytes for a register-passed [[CAgg]] carrier `a.ty`.
 priv fn tramp_carrier_alloc_size(a: CAgg, ptr_sz: u64) -> u64 fails { BodyGap } {
     match a.pass {
-        CPass.Hfa | CPass.Scalar => a.size
-        CPass.Word => 8u64
+        CPass.Hfa => a.size
+        CPass.Scalar | CPass.Word => a.regs
         CPass.Wide | CPass.Pair => 16u64
         CPass.Eightbytes => {
             let raw: [u8] = a.ty

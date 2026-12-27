@@ -643,3 +643,99 @@ test "win64_record classifies zero, scalar, and memory sizes" {
     }
     assert win64_record(std.u64.MAX) == Win64Agg.Memory
 }
+
+priv fn armhf_record(m: BirModule, mut memo: AbiMemo, def: u32, role: CRecordRole, hfa: AapcsHfa = .Allow) -> Aapcs32Record fails { std.Malformed } {
+    let plan = struct_plan(m, mut memo, def) ?? fail std.Malformed { at: def.to_u64() }
+    aapcs32_classify(m, mut memo, def, plan.total, role, hfa)
+}
+
+test "ARMv7 uses 32-bit pointers, long, size, off and narrow C extensions" {
+    let t = LlvmTarget.Armv7Linux
+    assert c_abi(t) is .Aapcs32Vfp
+    assert c_abi_ptr(c_abi(t)) is .B32
+    assert target_profile(t).ptr_width is .B32
+    assert target_profile(t).c_narrow_int_ext is .SignZeroExt
+    assert target_profile(t).c_bool_ext is .ZeroExt
+    for kind in [CTargetIntKind.Long, .Size, .Off, .Nfds] {
+        assert c_target_int_scalar(t, kind, true) is .I32
+        assert c_target_int_scalar(t, kind, false) is .U32
+    }
+}
+
+test "AAPCS32 distinguishes argument rounding, byval alignment and r0 results" {
+    let m = empty_module()
+    let byte = cc_push_ty(mut m, .Scalar { scalar: .U8 })
+    let wide = cc_push_ty(mut m, .Scalar { scalar: .I64 })
+    let (empty, _) = cc_struct(mut m, [], 0)
+    let (outer, _) = cc_struct(mut m, [byte], 8)
+    let (pair, _) = cc_struct(mut m, [byte, wide], 0)
+    let ten = cc_push_ty(mut m, .Array { elem: wide, len: 10 })
+    let (large, _) = cc_struct(mut m, [ten], 16)
+    let lens: Vec<u32> = [1, 2, 3, 4, 5, 8, 12, 16, 24, 63, 64, 65, 80]
+    let defs: Vec<u32> = []
+    for len in lens {
+        let arr = cc_push_ty(mut m, .Array { elem: byte, len })
+        let (def, _) = cc_struct(mut m, [arr], 0)
+        defs.push(def)
+    }
+    let memo = abi_memo_at(m, .B32)
+    assert armhf_record(m, mut memo, empty, .Parameter)? is .Empty
+    assert armhf_record(m, mut memo, empty, .Result)? is .Empty
+    assert armhf_record(m, mut memo, outer, .Parameter)? is .Words { width: 4, count: 2 }
+    assert armhf_record(m, mut memo, pair, .Parameter)? is .Words { width: 8, count: 2 }
+    assert armhf_record(m, mut memo, large, .Parameter)? is .ByVal { align: 8 }
+    for i in 0..lens.len() {
+        let n = lens[i].to_u64()
+        let arg = armhf_record(m, mut memo, defs[i], .Parameter)?
+        let ret = armhf_record(m, mut memo, defs[i], .Result)?
+        if n <= 64 {
+            assert arg is .Words { width: 4, count } && count == (n + 3) / 4
+        } else {
+            assert arg is .ByVal { align: 4 }
+        }
+        if n <= 2 {
+            assert ret is .Direct { bytes } && bytes == n
+        } else if n <= 4 {
+            assert ret is .Direct { bytes: 4 }
+        } else {
+            assert ret is .Indirect
+        }
+    }
+}
+
+test "AAPCS32 flattens dense float and equal-size vector members and takes the largest homogeneous union arm" {
+    let m = empty_module()
+    let f = cc_push_ty(mut m, .Scalar { scalar: .F32 })
+    let d = cc_push_ty(mut m, .Scalar { scalar: .F64 })
+    let half = cc_push_ty(mut m, .Scalar { scalar: .F16 })
+    let i = cc_push_ty(mut m, .Scalar { scalar: .I32 })
+    let v = cc_push_ty(mut m, .Simd { lane: .F32, width: 2 })
+    let w = cc_push_ty(mut m, .Simd { lane: .I32, width: 2 })
+    let q = cc_push_ty(mut m, .Simd { lane: .I32, width: 4 })
+    let arr = cc_push_ty(mut m, .Array { elem: f, len: 2 })
+    let (two, two_ty) = cc_struct(mut m, [f, f], 0)
+    let (nested, _) = cc_struct(mut m, [two_ty, f], 0)
+    let (four, _) = cc_struct(mut m, [two_ty, arr], 0)
+    let (five, _) = cc_struct(mut m, [two_ty, arr, f], 0)
+    let (uniform, _) = cc_union(mut m, [f, arr], 0)
+    let (mixed, _) = cc_union(mut m, [f, i], 0)
+    let (padded, _) = cc_struct(mut m, [f], 8)
+    let (short, _) = cc_struct(mut m, [half, half], 0)
+    let (doubles, _) = cc_struct(mut m, [d, d, d, d], 0)
+    let (vectors, _) = cc_struct(mut m, [v, w], 0)
+    let (quads, _) = cc_struct(mut m, [q, q, q, q], 0)
+    let (unequal, _) = cc_struct(mut m, [v, q], 0)
+    let (mixed_base, _) = cc_struct(mut m, [d, v], 0)
+    let memo = abi_memo_at(m, .B32)
+    for role in [CRecordRole.Parameter, .Result] {
+        assert armhf_record(m, mut memo, nested, role)? is .Homogeneous { leaves, .. } && leaves.count == 3
+        assert armhf_record(m, mut memo, uniform, role)? is .Homogeneous { leaves, .. } && leaves.count == 2
+        for def in [two, four, doubles, vectors, quads] {
+            assert armhf_record(m, mut memo, def, role)? is .Homogeneous
+            assert !(armhf_record(m, mut memo, def, role, .Gpr)? is .Homogeneous)
+        }
+        for def in [five, mixed, padded, short, unequal, mixed_base] {
+            assert !(armhf_record(m, mut memo, def, role)? is .Homogeneous)
+        }
+    }
+}

@@ -1,6 +1,13 @@
 /// Darwin `kqueue` and Linux `signalfd` signal backends and `signal_wait_sliced`.
 namespace std.sys;
 
+/// Install or query an action through the runtime's libc layout conversion.
+pub fn std.sys.ProcSys.linux_sigaction(sig: i32, act: Option<std.os.LinuxSigaction>, mut old: std.os.LinuxSigaction) -> i32 needs { std.sys.ProcSys } fails { std.os.Errno } {
+    let code = linux_sigaction_errno(sig, act, mut old)
+    if code != 0 { fail std.os.Errno { code } }
+    0
+}
+
 /// Retries Darwin `sigaction(2)` across `EINTR`, writing the previous/current disposition into
 /// `old`. Passing `Option.None` for `act` queries without modifying the installed disposition.
 priv fn darwin_sigaction_retry(num: i32, act: std.Option<std.os.DarwinSigaction>, mut old: std.os.DarwinSigaction) -> i32 needs { std.sys.ProcSys } {

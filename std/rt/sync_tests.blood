@@ -238,7 +238,7 @@ test "worker stacks request a pthread guard of at least 64 KiB" {
     let attr = thread_ptr(storage)
     provide { ThreadAttrSys, WorkerGuardQuery } {
         assert ThreadAttrSys.init(attr) == 0i32
-        let set = ThreadAttrSys.guard(attr, WORKER_GUARD_BYTES)
+        let set = ThreadAttrSys.guard(attr, std.ffi.CSize.from_u64(WORKER_GUARD_BYTES))
         let bytes: u64 = 0u64
         let got = WorkerGuardQuery.get(attr, mut bytes)
         assert ThreadAttrSys.destroy(attr) == 0i32
@@ -261,12 +261,12 @@ priv fn probe_altstack_sp() -> u64 {
     rt_store_u64(buf, 8u64, 0u64)
     rt_store_u64(buf, 16u64, 0u64)
     let rc: i32 = provide { AltStackSys } { AltStackSys.query(std.Option<ThreadPtr>.None, thread_ptr(buf)) }
-    let sp: u64 = rt_load_u64(buf, 0u64)
-    let flags_off: u64 = if std.os.linux() { 8u64 } else { 16u64 }
-    let size_off: u64 = if std.os.linux() { 16u64 } else { 8u64 }
-    let ss_disable: u64 = if std.os.linux() { 2u64 } else { 4u64 }
-    let flags: u64 = rt_load_u64(buf, flags_off) & 0xFFFF_FFFFu64
-    let size: u64 = rt_load_u64(buf, size_off)
+    let sp = rt_load_ptr(buf, 0)
+    let flags_index: u64 = if std.os.linux() { 1 } else { 2 }
+    let size_index: u64 = if std.os.linux() { 2 } else { 1 }
+    let ss_disable: u64 = if std.os.linux() { 2 } else { 4 }
+    let flags = rt_load_ptr(buf, flags_index) & 0xffff_ffffu64
+    let size = rt_load_ptr(buf, size_index)
     rt_free(buf)
     if rc == 0i32 && sp != 0u64 && size == 65536u64 && (flags & ss_disable) == 0u64 { sp } else { 0u64 }
 }
@@ -11537,7 +11537,7 @@ test "pool_exit_push_self pushes self_id on POSIX, creation handle on Windows, a
     defer rt_free(page)
     let os: u8 = std.os.target_os()
     if os < 2u8 {
-        let me: u64 = provide { ThreadSys } { ThreadSys.self_id() }
+        let me: u64 = provide { ThreadSys } { ThreadSys.self_id().to_u64() }
         assert pool_exit_push_self(page, 0x1234u64)
         assert pool_retired_count_on(page) == 1u64
         assert pool_retired_take(page) == me

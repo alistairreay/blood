@@ -149,8 +149,9 @@ priv shareable extern service TermExitSigSys {
 @target(os: "linux", os: "macos")
 priv shareable extern service TermExitAuxSys {
     fn fstat(fd: i32, mut st: std.sys.CStat) -> i32 = "fstat";
+    @target(os: "linux") fn fstat_large(fd: i32, mut st: std.sys.CStat) -> i32 = "fstat64"
     fn isatty(fd: i32) -> i32 = "isatty";
-    @target(os: "linux") fn ioctl_sock(fd: i32, request: u64, ...mut value: std.os.SockValue) -> i32 = "ioctl";
+    @target(os: "linux") fn ioctl_sock(fd: i32, request: std.ffi.CULong, ...mut value: std.os.SockValue) -> i32 = "ioctl";
     @target(os: "linux") fn sigtimedwait(set: std.sys.SigSet, info: u64, timeout: std.os.Timespec) -> i32 = "sigtimedwait";
     @target(os: "macos") fn sigwait(set: std.sys.SigSet, mut sig: i32) -> i32 = "sigwait";
 }

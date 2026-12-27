@@ -251,6 +251,8 @@ priv fn std.rt.uts_arch_word(name: std.os.UtsName) -> u64 {
 /// `2` (aarch64), `3` (armv7), or `0` (unknown/unavailable). Lives in `std.rt` so runtime callers stay
 /// step-uncounted while sharing one probe with [[std.os.uname_arch]] and [[std.rt.host_arch_word]].
 priv fn std.rt.uname_arch_word() -> u64 {
+    // The kernel machine name may describe the emulator host.
+    if std.rt.linux_ilp32() { return 3 }
     if std.os.target() is .Windows {
         let info = std.rt.WinSystemInfo {
             oem_id: 0,
@@ -382,25 +384,28 @@ pub fn std.os.host_cpu() -> std.os.CpuArch {
 }
 
 /// One `struct epoll_event` as four 32-bit words, the shape the kernel reads through a
-/// pointer: x86_64 copies 12 bytes (`events`, then `data`), aarch64 copies 16 (`events`, a pad
+/// pointer: x86_64 copies 12 bytes (`events`, then `data`), ARM copies 16 (`events`, a pad
 /// word, then `data`). [[std.os.ep_entry_for]] writes the words the host's kernel reads.
 @derive(Copy)
+@align(8)
 @repr(C)
 pub struct std.os.EpollEntry {
     pub words: [u32; 4],
 }
 
-/// The room 64 `epoll_event`s take: 768 bytes on x86_64, 1024 on aarch64, so the buffer is
+/// The room 64 `epoll_event`s take: 768 bytes on x86_64, 1024 on ARM, so the buffer is
 /// always the larger and [[std.os.epoll_layout]] reads the kernel's own stride back.
 @derive(Copy)
+@align(8)
 @repr(C)
 pub struct std.os.EpollEvents {
     pub words: [u32; 256],
 }
 
-/// The room 512 `epoll_event`s take: 6144 bytes on x86_64, 8192 on aarch64, so the buffer is
+/// The room 512 `epoll_event`s take: 6144 bytes on x86_64, 8192 on ARM, so the buffer is
 /// always the larger and [[std.os.epoll_layout]] reads the kernel's own stride back.
 @derive(Copy)
+@align(8)
 @repr(C)
 pub struct std.os.EpollEvents512 {
     pub words: [u32; 2048],
@@ -437,7 +442,7 @@ pub struct std.os.SignalfdSiginfo {
     pub words: [u32; 32],
 }
 
-/// Linux `SYS_epoll_pwait2` syscall number (`441` on both `x86_64` and `aarch64`, Linux >= 5.11).
+/// Linux `SYS_epoll_pwait2` syscall number (`441` on all supported architectures, Linux >= 5.11).
 /// Invoked through `syscall(2)` so Darwin `-O0` links carry no undefined `_epoll_pwait2` symbol.
 pub const std.os.SYS_EPOLL_PWAIT2: i64 = 441;
 
@@ -454,14 +459,15 @@ pub shareable extern service std.os.EpollSys {
     fn epoll_wait(ep: i32, mut events: std.os.EpollEvents, max: i32, timeout_ms: i32) -> i32 fails { std.os.Errno } = "epoll_wait";
     fn epoll_wait_512(ep: i32, mut events: std.os.EpollEvents512, max: i32, timeout_ms: i32) -> i32 fails { std.os.Errno } = "epoll_wait";
     fn epoll_pwait2_ts_512(
-        nr: i64,
-        ...ep: i64,
+        nr: std.ffi.CLong,
+        ...ep: std.ffi.CLong,
         mut events: std.os.EpollEvents512,
-        max: i64,
+        max: std.ffi.CLong,
+        // SYS_epoll_pwait2 takes __kernel_timespec (two i64s), even with libc time32.
         timeout: std.os.Timespec,
-        sigmask: i64,
-        sigsetsize: i64,
-    ) -> i64 fails { std.os.Errno } = "syscall";
+        sigmask: std.ffi.CSize,
+        sigsetsize: std.ffi.CLong,
+    ) -> std.ffi.CLong fails { std.os.Errno } = "syscall";
     fn eventfd(initval: u32, flags: i32) -> i32 fails { std.os.Errno } = "eventfd";
     fn eventfd_read(fd: i32, mut buf: std.os.EventFdBuf, count: u64) -> i64 fails { std.os.Errno } = "read";
     fn eventfd_write(fd: i32, buf: std.os.EventFdBuf, count: u64) -> i64 fails { std.os.Errno } = "write";

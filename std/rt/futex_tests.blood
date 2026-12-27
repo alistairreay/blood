@@ -469,9 +469,9 @@ test "rt_futex: live Linux futex syscall classifies EAGAIN, ETIMEDOUT, and inval
         assert resolved == linux_futex_nr_from_word(uname_word)
     }
     let .Some(nr) = resolved else { return }
-    assert std.rt.host_cpu_word() == (if nr == 98i64 { 2u64 } else { 1u64 })
+    assert std.rt.host_cpu_word() == (if nr == 98i64 { 2u64 } else if nr == 240i64 { 3u64 } else { 1u64 })
 
-    // A bogus non-0/1/2 cached word is rejected and re-probed rather than treated as x86_64.
+    // A bogus non-0/1/2/3 cached word is rejected and re-probed rather than treated as x86_64.
     std.rt.set_host_cpu_word(99u64);
     assert resolve_linux_futex_nr() == Option<i64>.Some(nr)
 
@@ -481,21 +481,30 @@ test "rt_futex: live Linux futex syscall classifies EAGAIN, ETIMEDOUT, and inval
 
     // Mismatched expected value -> -1 with EAGAIN (11) -> Retry.
     let rc_eagain: i64 = provide { WaitSys } {
-        WaitSys.futex_wait(nr, addr, FUTEX_WAIT_PRIVATE, 8u32, mut ts_short, 0u64, 0u32)
+        WaitSys.futex_wait(
+            std.ffi.CLong.from_i64(nr), std.ffi.CSize.from_u64(addr), FUTEX_WAIT_PRIVATE, 8u32,
+            mut ts_short, std.ffi.CSize.from_u64(0u64), 0u32,
+        ).to_i64()
     };
     let err_eagain: i32 = if rc_eagain == -1i64 { rt_posix_errno(0i32) } else { 0i32 };
     assert classify_linux_futex_wait(rc_eagain, err_eagain) == WaitOutcome.Retry
 
     // Matching value with 1 ms timeout -> -1 with ETIMEDOUT (110) -> Timeout.
     let rc_to: i64 = provide { WaitSys } {
-        WaitSys.futex_wait(nr, addr, FUTEX_WAIT_PRIVATE, 7u32, mut ts_short, 0u64, 0u32)
+        WaitSys.futex_wait(
+            std.ffi.CLong.from_i64(nr), std.ffi.CSize.from_u64(addr), FUTEX_WAIT_PRIVATE, 7u32,
+            mut ts_short, std.ffi.CSize.from_u64(0u64), 0u32,
+        ).to_i64()
     };
     let err_to: i32 = if rc_to == -1i64 { rt_posix_errno(0i32) } else { 0i32 };
     assert classify_linux_futex_wait(rc_to, err_to) == WaitOutcome.Timeout
 
     // Invalid futex op (-1) -> -1 with ENOSYS/EINVAL -> Unsupported.
     let rc_bad: i64 = provide { WaitSys } {
-        WaitSys.futex_wait(nr, addr, -1i32, 7u32, mut ts_short, 0u64, 0u32)
+        WaitSys.futex_wait(
+            std.ffi.CLong.from_i64(nr), std.ffi.CSize.from_u64(addr), -1i32, 7u32,
+            mut ts_short, std.ffi.CSize.from_u64(0u64), 0u32,
+        ).to_i64()
     };
     let err_bad: i32 = if rc_bad == -1i64 { rt_posix_errno(0i32) } else { 0i32 };
     assert classify_linux_futex_wait(rc_bad, err_bad) == WaitOutcome.Unsupported
@@ -510,6 +519,9 @@ test "rt_futex: Linux AT_PLATFORM resolves SYS_futex without uname and fails clo
     assert linux_platform_cstr_arch_word(rt_slice_ptr(b"amd64\0")) == 1
     assert linux_platform_cstr_arch_word(rt_slice_ptr(b"aarch64\0")) == 2
     assert linux_platform_cstr_arch_word(rt_slice_ptr(b"arm64\0")) == 2
+    assert linux_platform_cstr_arch_word(rt_slice_ptr(b"armv7l\0")) == 3
+    assert linux_platform_cstr_arch_word(rt_slice_ptr(b"v7l\0")) == 3
+    assert linux_platform_cstr_arch_word(rt_slice_ptr(b"v8l\0")) == 3
     assert linux_platform_cstr_arch_word(rt_slice_ptr(b"x86_64\0trailing")) == 1
     assert linux_platform_cstr_arch_word(rt_slice_ptr(b"x86_64h\0")) == 0
     assert linux_platform_cstr_arch_word(rt_slice_ptr(b"aarch64_be\0")) == 0
@@ -521,6 +533,7 @@ test "rt_futex: Linux AT_PLATFORM resolves SYS_futex without uname and fails clo
     defer std.rt.set_host_cpu_word(saved)
 
     let aux = linux_auxv_arch_word()
+    if linux_ilp32() { assert aux == 3 }
     let aux_nr = linux_futex_nr_from_word(aux)
     assert aux_nr is .Some
     assert host_arch_word() == aux

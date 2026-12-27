@@ -3,7 +3,7 @@
 namespace std;
 
 /// `O_NOFOLLOW` for the given OS and CPU: Darwin `256` (`0x100`), Linux `x86_64` `131072`
-/// (`0400000`), Linux `aarch64` `32768` (`0100000`).
+/// (`0400000`), Linux ARM `32768` (`0100000`).
 pub fn std.os.o_nofollow_for(is_linux: bool, arch: std.os.CpuArch) -> i32 {
     if !is_linux {
         256
@@ -22,7 +22,7 @@ pub fn std.os.o_nofollow() -> i32 {
 }
 
 /// `O_DIRECTORY` for the given OS and CPU: Darwin `1048576` (`0x100000`), Linux `x86_64`
-/// `65536` (`0200000`), Linux `aarch64` `16384` (`040000`).
+/// `65536` (`0200000`), Linux ARM `16384` (`040000`).
 pub fn std.os.o_directory_for(is_linux: bool, arch: std.os.CpuArch) -> i32 {
     if !is_linux {
         1048576
@@ -625,14 +625,28 @@ pub fn std.os.DirFd.unlink_at_bytes(dir: std.os.DirFd, rel: [u8], flags: i32)
     dir.borrow_dir().unlink_at_bytes(rel, flags)?
 }
 
+/// Filesystem magic and block size from Linux fstatfs. Both are native words.
+pub fn std.os.BorrowedDirFd.linux_statfs(dir: std.os.BorrowedDirFd) -> (u64, u64) needs { std.os.Libc } fails { std.os.Errno } {
+    if !std.os.linux() { fail std.os.Errno { code: std.os.ENOSYS } }
+    linux_statfs_raw(dir.raw_fd().to_i64())?
+}
+
+priv fn linux_statfs_raw(raw: i64) -> (u64, u64) fails { std.os.Errno } {
+    let nr = nr_fstatfs()
+    let sfs = LinuxStatfsBuf { words: [0; 20] }
+    retry_eintr<()>({ => try fstatfs_once(nr, raw, mut sfs) })?
+    if std.rt.linux_ilp32() {
+        (sfs.words[0] & 0xffff_ffff, sfs.words[0] >> 32)
+    } else {
+        (sfs.words[0], sfs.words[1])
+    }
+}
+
 /// Queries Linux `fstatfs(2)` `f_type` magic for open directory `dir` (`0` on non-Linux).
 pub fn std.os.BorrowedDirFd.linux_fs_magic(dir: std.os.BorrowedDirFd) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
-    if !std.os.linux() { return 0u64 }
-    let nr: i64 = nr_fstatfs()
-    let raw: i64 = dir.raw_fd().to_i64()
-    let sfs: LinuxStatfsBuf = LinuxStatfsBuf { f_type: 0i64, rest: [0i64; 19] }
-    retry_eintr<()>({ => try fstatfs_once(nr, raw, mut sfs) })?
-    sfs.f_type.to_u64()
+    if !std.os.linux() { return 0 }
+    let (magic, _) = dir.linux_statfs()?
+    magic
 }
 
 /// Queries Linux `fstatfs(2)` `f_type` magic for open directory `dir` (`0` on non-Linux).

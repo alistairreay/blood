@@ -1203,7 +1203,7 @@ test "the Linux live watcher count tracks open and cross-thread close back to ze
     let kept_ex: bool = linux_tid_retain(tbl, exited_owner, term, 0u64)
     if kept_ex { linux_live_watchers_inc(tbl) };
     sig_table_unlock(tbl);
-    linux_sig_tls_dtor(exited_owner);
+    linux_sig_tls_dtor(std.ffi.CSize.from_u64(exited_owner));
     sig_table_lock(tbl);
     let ex_kept_while_live: bool = linux_tid_slot_find(tbl, exited_owner) is Option.Some { .. }
     sig_table_unlock(tbl);
@@ -1775,8 +1775,9 @@ priv shareable extern service SigTestPthreadSym {
 /// Raw-pthread worker for the thread-exit destructor & TLS-reuse test (pure atomics, no arena).
 @c_fn("blood_sig_test_pthread_entry")
 @overflow(wrap)
-priv fn sig_test_pthread_entry(arg: u64) -> u64 {
-    if !std.os.linux() || arg == 0u64 { return 0u64 };
+priv fn sig_test_pthread_entry(native: std.ffi.CSize) -> std.ffi.CSize {
+    let arg = native.to_u64()
+    if !std.os.linux() || arg == 0u64 { return std.ffi.CSize.from_u64(0) };
     let mode: u64 = std.rt.atomic_load_at<u64>(arg + 0u64, std.sync.Ordering.Relaxed);
     let usr1: u8 = std.rt.atomic_load_at<u64>(arg + 8u64, std.sync.Ordering.Relaxed).to_u8();
     let usr1_bit: u64 = std.rt.atomic_load_at<u64>(arg + 16u64, std.sync.Ordering.Relaxed);
@@ -1787,7 +1788,7 @@ priv fn sig_test_pthread_entry(arg: u64) -> u64 {
     std.rt.atomic_store_at<u64>(arg + 32u64, raw, std.sync.Ordering.Release);
     if tid == 0u64 {
         std.rt.atomic_store_at<u64>(arg + 40u64, 0u64, std.sync.Ordering.Release);
-        return 0u64
+        return std.ffi.CSize.from_u64(0)
     };
     sig_table_lock(tbl);
     if mode == 1u64 {
@@ -1809,7 +1810,7 @@ priv fn sig_test_pthread_entry(arg: u64) -> u64 {
         std.rt.atomic_store_at<u64>(arg + 40u64, ok, std.sync.Ordering.Release)
     };
     sig_table_unlock(tbl);
-    0u64
+    std.ffi.CSize.from_u64(0)
 }
 
 /// On Linux, when a thread exits with `deferred_unblock != 0`, its `pthread_key_create` destructor
@@ -1818,7 +1819,7 @@ priv fn sig_test_pthread_entry(arg: u64) -> u64 {
 /// the exited thread's deferred ownership.
 priv fn sig_test_spawn_join(arg: u64) -> (i32, i32) {
     if std.os.linux() {
-        if false { let _ = sig_test_pthread_entry(0u64) }
+        if false { let _ = sig_test_pthread_entry(std.ffi.CSize.from_u64(0)) }
         let entry: std.ffi.CFn<u64> = provide { SigTestPthreadSym } { SigTestPthreadSym.entry() }
         let pt: u64 = 0u64
         let rc: i32 = provide { SigTestPthread } {

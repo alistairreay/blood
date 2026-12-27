@@ -4,7 +4,7 @@ namespace compiler;
 /// ([[c_sig_abi]]); a site built without one (a lone argument) classifies the record alone.
 pub fn c_site_agg(s: CSite, c: FnCtx, m: BirModule, mut memo: EmitMemo, def: u32) -> CAgg fails { BodyGap } {
     if s.at < s.aggs.len() { if s.aggs[s.at] is .Some(value) { return value.clone() } }
-    let hfa = if !s.fixed && c.target is LlvmTarget.Aarch64Windows { AapcsHfa.Gpr } else { AapcsHfa.Allow }
+    let hfa = if s.fixed { AapcsHfa.Allow } else { variadic_hfa(c.target) }
     c_aggregate_param(m, mut memo, c.target, def, hfa)?
 }
 

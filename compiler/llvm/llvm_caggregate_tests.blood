@@ -247,9 +247,11 @@ test "a register-passed record's call scratch holds max(size, regs) bytes, so 8 
     let fe = FnEmitter { frame: ValueFrame { slots: [], regs: [], next: 0 }, key: tsym(1), traps: trap_table(), glue: [], states: [], moved: [], at: Option.None }
     let out = ""
     let slots = CallSlots { block: 0, inst: 0, next: 0 }
-    c_agg_scratch(mut out, fe, mut slots, c, m, mut memo, ca_def(shapes, "AlignF"), false)?
-    c_agg_scratch(mut out, fe, mut slots, c, m, mut memo, ca_def(shapes, "ByteA8"), true)?
-    c_agg_scratch(mut out, fe, mut slots, c, m, mut memo, ca_def(shapes, "S1"), false)?
+    for (name, ret) in [("AlignF", false), ("ByteA8", true), ("S1", false)] {
+        let def = ca_def(shapes, name)
+        let a = if ret { c_aggregate(m, mut memo, c.target, def)? } else { c_aggregate_param(m, mut memo, c.target, def, .Allow)? }
+        c_agg_scratch(mut out, fe, mut slots, m, mut memo, def, a, ret)?
+    }
     assert out == "  %call_arg_0_0_0 = alloca [8 x i8], align 8\n  %call_arg_0_0_1 = alloca [16 x i8], align 8\n  %call_arg_0_0_2 = alloca [8 x i8], align 8\n"
     let a = c_aggregate(m, mut memo, LlvmTarget.X86_64Linux, ca_def(shapes, "AlignF"))?
     assert a.ty == "float" && a.size == 8 && a.regs == 8

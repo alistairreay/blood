@@ -348,7 +348,7 @@ priv shareable extern service LockdepWinTid {
 @overflow(wrap)
 priv fn lockdep_os_tid() -> u64 {
     if !(std.os.target() is .Windows | .Wasm) {
-        provide { ThreadSys } { ThreadSys.self_id() }
+        provide { ThreadSys } { ThreadSys.self_id().to_u64() }
     } else if std.os.target_os() == 2u8 {
         provide { LockdepWinTid } { LockdepWinTid.current_thread_id().to_u64() }
     } else {

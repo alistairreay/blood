@@ -603,14 +603,14 @@ priv fn linux_wait_raw(ep: i32, mut mode: std.sys.LinuxWaitMode, mut batch: std.
         };
         let got: std.Option<i32> = try {
             let r: i64 = std.os.EpollSys.epoll_pwait2_ts_512(
-                std.os.SYS_EPOLL_PWAIT2,
-                ep.to_i64(),
+                std.ffi.CLong.from_i64(std.os.SYS_EPOLL_PWAIT2),
+                std.ffi.CLong.from_i64(ep.to_i64()),
                 mut batch,
-                LINUX_POLL_BATCH.to_i64(),
+                std.ffi.CLong.from_i64(LINUX_POLL_BATCH.to_i64()),
                 ts,
-                0i64,
-                std.os.LINUX_SIGSET_BYTES,
-            )?;
+                std.ffi.CSize.from_u64(0),
+                std.ffi.CLong.from_i64(std.os.LINUX_SIGSET_BYTES),
+            )?.to_i64()
             std.Option.Some { value: r.to_i32() }
         } catch {
             std.os.Errno { code } => if code == std.os.EINTR {

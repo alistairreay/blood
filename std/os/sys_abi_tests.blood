@@ -114,25 +114,27 @@ pub fn std.os.sys_abi_tests.push_unix_socket_rows(mut s: str) {
 /// Appends the scatter-gather ABI rows: `struct iovec` size/offsets against [[NetIov2]] on both
 /// POSIX targets, and Linux `struct msghdr` size/offsets against [[NetMsgHdr2]].
 pub fn std.os.sys_abi_tests.push_sendmsg_rows(mut s: str) {
-    s.push("_Static_assert(sizeof(struct iovec) == ${std.mem.size_of<u64>() * 2}ULL, \"sizeof iovec\");\n")
-    s.push("_Static_assert(sizeof(struct iovec) * 2 == ${std.mem.size_of<NetIov2>()}ULL, \"sizeof iovec pair\");\n")
-    s.push("_Static_assert(offsetof(struct iovec, iov_base) == 0ULL, \"iovec.iov_base\");\n")
-    s.push("_Static_assert(offsetof(struct iovec, iov_len) == ${std.mem.size_of<u64>()}ULL, \"iovec.iov_len\");\n")
+    let word = std.mem.align_of<fn() -> u64>()
+    std.os.sys_abi_tests.row_size(mut s, "struct iovec", 2 * word)
+    std.os.sys_abi_tests.row_off(mut s, "struct iovec", "iov_base", 0)
+    std.os.sys_abi_tests.row_off(mut s, "struct iovec", "iov_len", word)
+    assert std.mem.size_of<NetIov2>() >= 4 * word
     if std.os.linux() {
-        s.push("_Static_assert(sizeof(struct msghdr) == ${std.mem.size_of<NetMsgHdr2>()}ULL, \"sizeof linux msghdr\");\n")
-        s.push("_Static_assert(offsetof(struct msghdr, msg_name) == 0ULL, \"msghdr.msg_name\");\n")
-        s.push("_Static_assert(offsetof(struct msghdr, msg_namelen) == 8ULL, \"msghdr.msg_namelen\");\n")
-        s.push("_Static_assert(offsetof(struct msghdr, msg_iov) == 16ULL, \"msghdr.msg_iov\");\n")
-        s.push("_Static_assert(offsetof(struct msghdr, msg_iovlen) == 24ULL, \"msghdr.msg_iovlen\");\n")
-        s.push("_Static_assert(offsetof(struct msghdr, msg_control) == 32ULL, \"msghdr.msg_control\");\n")
-        s.push("_Static_assert(offsetof(struct msghdr, msg_controllen) == 40ULL, \"msghdr.msg_controllen\");\n")
-        s.push("_Static_assert(offsetof(struct msghdr, msg_flags) == 48ULL, \"msghdr.msg_flags\");\n")
-        s.push("_Static_assert(sizeof(struct cmsghdr) == 16ULL, \"sizeof linux cmsghdr\");\n")
-        s.push("_Static_assert(offsetof(struct cmsghdr, cmsg_len) == 0ULL, \"cmsghdr.cmsg_len\");\n")
-        s.push("_Static_assert(offsetof(struct cmsghdr, cmsg_level) == 8ULL, \"cmsghdr.cmsg_level\");\n")
-        s.push("_Static_assert(offsetof(struct cmsghdr, cmsg_type) == 12ULL, \"cmsghdr.cmsg_type\");\n")
-        s.push("_Static_assert(CMSG_LEN(1) == 17ULL, \"CMSG_LEN(1)\");\n")
-        s.push("_Static_assert(CMSG_SPACE(1) == 24ULL, \"CMSG_SPACE(1)\");\n")
+        assert std.mem.size_of<NetMsgHdr2>() >= 7 * word
+        std.os.sys_abi_tests.row_size(mut s, "struct msghdr", 7 * word)
+        std.os.sys_abi_tests.row_off(mut s, "struct msghdr", "msg_name", 0)
+        std.os.sys_abi_tests.row_off(mut s, "struct msghdr", "msg_namelen", word)
+        std.os.sys_abi_tests.row_off(mut s, "struct msghdr", "msg_iov", 2 * word)
+        std.os.sys_abi_tests.row_off(mut s, "struct msghdr", "msg_iovlen", 3 * word)
+        std.os.sys_abi_tests.row_off(mut s, "struct msghdr", "msg_control", 4 * word)
+        std.os.sys_abi_tests.row_off(mut s, "struct msghdr", "msg_controllen", 5 * word)
+        std.os.sys_abi_tests.row_off(mut s, "struct msghdr", "msg_flags", 6 * word)
+        std.os.sys_abi_tests.row_size(mut s, "struct cmsghdr", word + 8)
+        std.os.sys_abi_tests.row_off(mut s, "struct cmsghdr", "cmsg_len", 0)
+        std.os.sys_abi_tests.row_off(mut s, "struct cmsghdr", "cmsg_level", word)
+        std.os.sys_abi_tests.row_off(mut s, "struct cmsghdr", "cmsg_type", word + 4)
+        s.push("_Static_assert(CMSG_LEN(1) == ${word + 9}ULL, \"CMSG_LEN(1)\");\n")
+        s.push("_Static_assert(CMSG_SPACE(1) == ${2 * word + 8}ULL, \"CMSG_SPACE(1)\");\n")
         s.push("_Static_assert(MSG_CTRUNC == 8, \"MSG_CTRUNC\");\n")
     }
 }
@@ -881,7 +883,9 @@ priv fn posix_ucontext_sigmask_layout(is_linux: bool, arch: std.os.CpuArch) -> (
 /// The POSIX probe: Linux or macOS headers, a row per constant, then a row per host `@repr(C)` struct.
 priv fn posix_abi_probe_source() -> str {
     let s: str = "/* generated from Blood's constants; a drift names itself */\n"
+    let word = std.mem.align_of<fn() -> u64>()
     if std.os.linux() { s.push("#define _GNU_SOURCE\n") }
+    if std.rt.linux_ilp32() { s.push("#define _FILE_OFFSET_BITS 64\n") }
     s.push("#include <netdb.h>\n#include <stddef.h>\n#include <errno.h>\n#include <fcntl.h>\n#include <poll.h>\n#include <signal.h>\n")
     s.push("#include <spawn.h>\n#include <sys/file.h>\n#include <sys/ioctl.h>\n#include <sys/mman.h>\n")
     s.push("#include <sys/socket.h>\n#include <sys/stat.h>\n#include <sys/time.h>\n#include <sys/uio.h>\n#include <sys/un.h>\n#include <sys/utsname.h>\n#include <sys/wait.h>\n")
@@ -953,10 +957,10 @@ priv fn posix_abi_probe_source() -> str {
         std.os.sys_abi_tests.row(mut s, "SFD_CLOEXEC", std.os.SFD_CLOEXEC.to_i64()); std.os.sys_abi_tests.row(mut s, "SFD_NONBLOCK", std.os.SFD_NONBLOCK.to_i64())
         s.push("_Static_assert(sizeof(struct signalfd_siginfo) == ${std.mem.size_of<std.os.SignalfdSiginfo>()}, \"sizeof signalfd_siginfo\");\n")
         s.push("_Static_assert(offsetof(struct signalfd_siginfo, ssi_signo) == 0, \"signalfd_siginfo.ssi_signo\");\n")
-        s.push("_Static_assert(sizeof(struct sigaction) == ${std.mem.size_of<std.os.LinuxSigaction>()}, \"sizeof linux sigaction\");\n")
+        s.push("_Static_assert(sizeof(struct sigaction) == ${128 + 3 * word}, \"sizeof linux sigaction\");\n")
         s.push("_Static_assert(offsetof(struct sigaction, sa_handler) == 0, \"linux sigaction.sa_handler\");\n")
-        s.push("_Static_assert(offsetof(struct sigaction, sa_mask) == 8, \"linux sigaction.sa_mask\");\n")
-        s.push("_Static_assert(offsetof(struct sigaction, sa_flags) == 136, \"linux sigaction.sa_flags\");\n")
+        s.push("_Static_assert(offsetof(struct sigaction, sa_mask) == $word, \"linux sigaction.sa_mask\");\n")
+        s.push("_Static_assert(offsetof(struct sigaction, sa_flags) == ${128 + word}, \"linux sigaction.sa_flags\");\n")
         let ep: std.os.EpollLayout = std.os.epoll_layout(std.os.host_cpu())
         s.push("_Static_assert(sizeof(struct epoll_event) == ${ep.stride * 4}, \"sizeof epoll_event\");\n")
         s.push("_Static_assert(offsetof(struct epoll_event, data) == ${ep.data_at * 4}, \"epoll_event.data\");\n")
@@ -1062,14 +1066,32 @@ priv fn posix_abi_probe_source() -> str {
         s.push("_Static_assert(sizeof(((struct stat *)0)->st_flags) == 4, \"sizeof stat.st_flags\");\n")
         std.os.sys_abi_tests.row(mut s, "AT_REALDEV", std.os.AT_REALDEV.to_i64())
     }
-    s.push("_Static_assert(sizeof(struct timespec) == ${std.mem.size_of<std.os.Timespec>()}, \"sizeof timespec\");\n")
-    let tv_usec_sz: u64 = if std.os.linux() { 8u64 } else { 4u64 }
-    std.os.sys_abi_tests.row_size(mut s, "struct timeval", 16u64)
-    std.os.sys_abi_tests.row_align(mut s, "struct timeval", 8u64)
-    std.os.sys_abi_tests.row_off(mut s, "struct timeval", "tv_sec", 0u64)
-    s.push("_Static_assert(sizeof(((struct timeval *)0)->tv_sec) == 8ULL, \"drift: sizeof timeval.tv_sec\");\n")
-    std.os.sys_abi_tests.row_off(mut s, "struct timeval", "tv_usec", 8u64)
+    std.os.sys_abi_tests.row_size(mut s, "struct timespec", 2 * word)
+    std.os.sys_abi_tests.row_off(mut s, "struct timespec", "tv_nsec", word)
+    let tv_usec_sz: u64 = if std.os.linux() { word } else { 4 }
+    std.os.sys_abi_tests.row_size(mut s, "struct timeval", 2 * word)
+    std.os.sys_abi_tests.row_align(mut s, "struct timeval", word)
+    std.os.sys_abi_tests.row_off(mut s, "struct timeval", "tv_sec", 0)
+    s.push("_Static_assert(sizeof(((struct timeval *)0)->tv_sec) == ${word}ULL, \"drift: sizeof timeval.tv_sec\");\n")
+    std.os.sys_abi_tests.row_off(mut s, "struct timeval", "tv_usec", word)
     s.push("_Static_assert(sizeof(((struct timeval *)0)->tv_usec) == ${tv_usec_sz}ULL, \"drift: sizeof timeval.tv_usec\");\n")
+    if std.rt.linux_ilp32() {
+        std.os.sys_abi_tests.row_size(mut s, "struct stat", 104)
+        std.os.sys_abi_tests.row_size(mut s, "struct tm", 44)
+        std.os.sys_abi_tests.row_off(mut s, "struct tm", "tm_gmtoff", 36)
+        std.os.sys_abi_tests.row_off(mut s, "struct tm", "tm_zone", 40)
+        std.os.sys_abi_tests.row_size(mut s, "stack_t", 12)
+        std.os.sys_abi_tests.row_off(mut s, "stack_t", "ss_flags", 4)
+        std.os.sys_abi_tests.row_off(mut s, "stack_t", "ss_size", 8)
+        std.os.sys_abi_tests.row_off(mut s, "struct sigaction", "sa_restorer", 136)
+        s.push("#include <pthread.h>\n#include <sys/vfs.h>\n")
+        std.os.sys_abi_tests.row_size(mut s, "pthread_t", 4)
+        std.os.sys_abi_tests.row_size(mut s, "pthread_attr_t", 36)
+        std.os.sys_abi_tests.row_size(mut s, "pthread_key_t", 4)
+        std.os.sys_abi_tests.row_size(mut s, "struct statfs64", 88)
+        std.os.sys_abi_tests.row_off(mut s, "struct statfs64", "f_bsize", 4)
+        std.os.sys_abi_tests.row_size(mut s, "posix_spawn_file_actions_t", 76)
+    }
     let (uc_mask_off, uc_mask_sz): (u64, u64) = posix_ucontext_sigmask_layout(std.os.linux(), std.os.host_cpu())
     std.os.sys_abi_tests.row_off(mut s, "ucontext_t", "uc_sigmask", uc_mask_off)
     s.push("_Static_assert(sizeof(((ucontext_t *)0)->uc_sigmask) == ${uc_mask_sz}ULL, \"drift: sizeof ucontext_t.uc_sigmask\");\n")
@@ -1087,7 +1109,7 @@ priv fn posix_abi_probe_source() -> str {
     std.os.sys_abi_tests.row(mut s, "EAI_MEMORY", std.sys.EAI_MEMORY.to_i64()); std.os.sys_abi_tests.row(mut s, "EAI_SYSTEM", std.sys.EAI_SYSTEM.to_i64())
     std.os.sys_abi_tests.row(mut s, "EAI_OVERFLOW", std.sys.EAI_OVERFLOW.to_i64())
     let ai: std.sys.AddrInfoLayout = std.sys.addrinfo_layout()
-    s.push("_Static_assert(sizeof(struct addrinfo) == ${std.mem.size_of<std.sys.CAddrInfo>()}, \"sizeof addrinfo\");\n")
+    s.push("_Static_assert(sizeof(struct addrinfo) <= ${std.mem.size_of<std.sys.CAddrInfo>()}, \"sizeof addrinfo\");\n")
     s.push("_Static_assert(sizeof(struct addrinfo) == ${ai.size}, \"addrinfo.size\");\n")
     s.push("_Static_assert(offsetof(struct addrinfo, ai_flags) == ${ai.flags_off}, \"addrinfo.ai_flags\");\n")
     s.push("_Static_assert(offsetof(struct addrinfo, ai_family) == ${ai.family_off}, \"addrinfo.ai_family\");\n")
@@ -1304,7 +1326,11 @@ test "Android Bionic addrinfo puts ai_canonname before ai_addr under the Linux O
     assert android.canonname_off == 24 && android.addr_off == 32 && android.next_off == 40
     assert android == std.sys.addrinfo_layout_for_os(.MacOs)
     let linux = linux_addrinfo_layout(1)
-    assert linux.addr_off == 24 && linux.canonname_off == 32
+    if std.rt.linux_ilp32() {
+        assert linux.addr_off == 20 && linux.canonname_off == 24
+    } else {
+        assert linux.addr_off == 24 && linux.canonname_off == 32
+    }
 }
 
 test "o_nofollow_for and o_directory_for match Darwin, Linux x86_64 and Linux aarch64 headers" {

@@ -39,8 +39,9 @@ pub shareable extern service std.rt.RtSys {
     /// `Timespec` conversion and providing native tick resolution on `CLOCK_UPTIME_RAW`.
     @target(os: "macos") priv fn clock_gettime_nsec_np(clock: i32) -> u64 = "clock_gettime_nsec_np";
     /// `bytes` bytes aligned to `align`, at `mem`, returning 0 on success. Buffer blocks carry
-    /// 64-byte-aligned items, so the block's own base has to be 64-byte aligned and `malloc`,
-    /// which promises 16, is not enough.
+    /// 64-byte-aligned items, so their base needs stronger alignment than malloc
+    /// guarantees. On little-endian ILP32 libc overwrites only the low four
+    /// bytes of the caller's zero-initialized slot.
     @target(os: "linux", os: "macos", os: "wasm") fn posix_memalign(mut mem: u64, align: u64, bytes: u64) -> i32 = "posix_memalign";
     /// The `malloc` block at `p` resized to `bytes`, its bytes kept up to the shorter of the two,
     /// or zero (and `p` untouched) when the host refuses. A large block may move by remapping its
@@ -55,6 +56,7 @@ pub shareable extern service std.rt.RtSys {
     /// or -1 for an anonymous one. Used by the file mappings below and sibling `std` runtime
     /// helpers (`std/rt/` and `std/hot/rt.blood`).
     @target(os: "linux", os: "macos") priv fn mmap(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: u64) -> u64 = "mmap";
+    @target(os: "linux") priv fn mmap_large(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap64"
     /// `prot` protection over the `bytes` at `addr`, returning 0 on success.
     @target(os: "linux", os: "macos") priv fn mprotect(addr: u64, bytes: u64, prot: i32) -> i32 = "mprotect";
     /// Hands the `bytes` at `addr` back to the host, returning 0 on success.
@@ -130,8 +132,10 @@ priv fn rt_posix_errno(fallback: i32) -> i32 {
 pub fn std.rt.read_map_raw_at(fd: i32, offset: u64, bytes: u64) -> (u64, u64) fails { std.os.Errno } {
     if fd < 0 {
         fail std.os.Errno { code: std.os.EBADF }
-    } else if offset > 0x7fff_ffff_ffff_ffffu64 || (std.os.linux() && rt_ptr_bytes() == 4 && offset > 0x7fff_ffffu64) {
+    } else if offset > 0x7fff_ffff_ffff_ffffu64 {
         fail std.os.Errno { code: std.os.EINVAL }
+    } else if linux_ilp32() && bytes > 0xffff_ffffu64 {
+        fail std.os.Errno { code: std.os.ENOMEM }
     } else if bytes == 0u64 {
         (0u64, 0u64)
     } else if bytes > 0x7fff_ffff_ffff_ffffu64 - offset {
@@ -144,7 +148,11 @@ pub fn std.rt.read_map_raw_at(fd: i32, offset: u64, bytes: u64) -> (u64, u64) fa
         fail std.os.Errno { code: std.os.ENOSYS }
     } else {
         provide { std.rt.RtSys } {
-            let addr: u64 = std.rt.RtSys.mmap(0u64, bytes, std.rt.PROT_READ, std.rt.MAP_PRIVATE, fd, offset);
+            let addr: u64 = if linux_ilp32() {
+                std.rt.RtSys.mmap_large(0, bytes, std.rt.PROT_READ, std.rt.MAP_PRIVATE, fd, offset.to_i64())
+            } else {
+                std.rt.RtSys.mmap(0, bytes, std.rt.PROT_READ, std.rt.MAP_PRIVATE, fd, offset)
+            }
             if addr == std.rt.MAP_FAILED {
                 fail std.os.Errno { code: rt_posix_errno(std.os.ENOMEM) }
             } else {
@@ -171,6 +179,8 @@ pub fn std.rt.read_map_raw(fd: i32, bytes: u64) -> (u64, u64) fails { std.os.Err
 pub fn std.rt.read_map_shared_raw(fd: i32, bytes: u64) -> u64 fails { std.os.Errno } {
     if fd < 0 {
         fail std.os.Errno { code: std.os.EBADF }
+    } else if linux_ilp32() && bytes > 0xffff_ffffu64 {
+        fail std.os.Errno { code: std.os.ENOMEM }
     } else if bytes == 0u64 {
         0u64
     } else if std.os.target_os() == 2u8 {
@@ -199,6 +209,8 @@ pub fn std.rt.read_map_shared_raw(fd: i32, bytes: u64) -> u64 fails { std.os.Err
 pub fn std.rt.rw_map_shared_raw(fd: i32, bytes: u64) -> u64 fails { std.os.Errno } {
     if fd < 0 {
         fail std.os.Errno { code: std.os.EBADF }
+    } else if linux_ilp32() && bytes > 0xffff_ffffu64 {
+        fail std.os.Errno { code: std.os.ENOMEM }
     } else if bytes == 0u64 {
         0u64
     } else if std.os.target_os() == 2u8 || std.os.target_os() == 3u8 {

@@ -2072,7 +2072,10 @@ test "POLL_BATCH stays 64 and EpollEvents512 layout holds 512 events" {
     assert std.sys.POLL_BATCH == 64u64
     assert LINUX_POLL_BATCH == 512u64
     assert std.mem.size_of<std.os.EpollEvents512>() == 8192u64
-    assert std.mem.align_of<std.os.EpollEvents512>() == 4u64
+    // ARM epoll_event arrays need naturally aligned 64-bit data.
+    assert std.mem.align_of<std.os.EpollEntry>() == 8u64
+    assert std.mem.align_of<std.os.EpollEvents>() == 8u64
+    assert std.mem.align_of<std.os.EpollEvents512>() == 8u64
 }
 
 test "system poll drains 128 ready pipe descriptors in one Linux epoll batch" {

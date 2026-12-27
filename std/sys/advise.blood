@@ -15,7 +15,8 @@ namespace std;
 @target(os: "linux")
 priv shareable extern service AdviseSys {
     /// Returns `0` on success or a positive POSIX error code directly.
-    fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32 = "posix_fadvise";
+    fn posix_fadvise_large(fd: i32, offset: i64, len: i64, advice: i32) -> i32 = "posix_fadvise64"
+    fn posix_fadvise(fd: i32, offset: std.ffi.COff, len: std.ffi.COff, advice: i32) -> i32 = "posix_fadvise";
 }
 
 /// Access-pattern hint for [[std.sys.advise_file]] and [[std.ReadMap.advise]].
@@ -92,7 +93,14 @@ pub fn std.sys.advise_file(fd: std.os.BorrowedFd, offset: u64, len: u64, advice:
     }
     if std.os.linux() {
         let rc: i32 = provide { AdviseSys } {
-            AdviseSys.posix_fadvise(raw, offset.to_i64(), len.to_i64(), access_advice_code(advice))
+            if std.rt.linux_ilp32() {
+                AdviseSys.posix_fadvise_large(raw, offset.to_i64(), len.to_i64(), access_advice_code(advice))
+            } else {
+                AdviseSys.posix_fadvise(
+                    raw, std.ffi.COff.from_i64(offset.to_i64()), std.ffi.COff.from_i64(len.to_i64()),
+                    access_advice_code(advice),
+                )
+            }
         }
         if rc != 0 {
             fail std.sys.io_of(rc, "")

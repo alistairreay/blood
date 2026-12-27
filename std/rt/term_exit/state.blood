@@ -376,7 +376,7 @@ priv fn te_detect_posix_arch() -> (u32, i32) {
         let e: i32 = provide { TermExitSigSys } { te_get_errno() }
         return (TE_ARCH_UNKNOWN, if e > 0i32 { e } else { std.os.EIO })
     }
-    let arch: u32 = te_parse_uts_machine(name.bytes, tos)
+    let arch = if linux_ilp32() { TE_ARCH_ARMV7 } else { te_parse_uts_machine(name.bytes, tos) }
     if arch == TE_ARCH_UNKNOWN {
         (TE_ARCH_UNKNOWN, std.os.EIO)
     } else {
@@ -606,7 +606,7 @@ priv fn te_decode_stat_id(target_os: u8, arch: u32, words: [i64; 18]) -> TeFdSta
         }
         if arch == TE_ARCH_AARCH64 || arch == TE_ARCH_ARMV7 {
             let dev: u64 = w0
-            let ino = if arch == TE_ARCH_ARMV7 { words[1].to_u64() >> 32 } else { words[1].to_u64() }
+            let ino = if arch == TE_ARCH_ARMV7 { words[12].to_u64() } else { words[1].to_u64() }
             let mode: u16 = (words[2].to_u64() & 0xffffu64).to_u16()
             let rdev: u64 = words[4].to_u64()
             return TeFdStatId { dev, ino, rdev, fmt: (mode & TE_S_IFMT).to_u64(), ptyno: 0u32, has_ptyno: 0u32, ok: 1u32 }
@@ -625,7 +625,8 @@ priv fn te_capture_fd_stat_id(fd: i32) -> TeFdStatId needs { TermExitSigSys, Ter
     let arch: u32 = te_ld_u32(state, TE_OFF_CPU_ARCH, std.sync.Ordering.Relaxed)
     if arch == TE_ARCH_UNKNOWN { return te_empty_fd_id() }
     let st = std.sys.CStat { words: [0; 18] }
-    if TermExitAuxSys.fstat(fd, mut st) != 0i32 { return te_empty_fd_id() }
+    let stat_rc = if linux_ilp32() { TermExitAuxSys.fstat_large(fd, mut st) } else { TermExitAuxSys.fstat(fd, mut st) }
+    if stat_rc != 0 { return te_empty_fd_id() }
     let id: TeFdStatId = te_decode_stat_id(tos, arch, st.words)
     if id.ok == 0u32 { return id }
     let has_ptyno: u32 = 0u32
@@ -634,7 +635,7 @@ priv fn te_capture_fd_stat_id(fd: i32) -> TeFdStatId needs { TermExitSigSys, Ter
         let saved: i32 = te_get_errno()
         let val: std.os.SockValue = std.os.SockValue { bytes: [0u8; 128] }
         let rc: i32 = loop {
-            let r: i32 = TermExitAuxSys.ioctl_sock(fd, TE_LINUX_TIOCGPTN, mut val)
+            let r: i32 = TermExitAuxSys.ioctl_sock(fd, std.ffi.CULong.from_u64(TE_LINUX_TIOCGPTN), mut val)
             if r >= 0i32 || te_get_errno() != std.os.EINTR { break r }
         }
         te_set_errno(saved)

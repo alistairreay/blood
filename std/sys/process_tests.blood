@@ -3925,7 +3925,7 @@ priv fn mk_wait_siginfo(linux: bool, signo: i32, code: i32, pid: i32, status: i3
     let info: std.sys.WaitSigInfo = std.sys.WaitSigInfo.zero()
     info.signo = signo
     info.code = code
-    if linux {
+    if linux && !std.rt.linux_ilp32() {
         // Populate Darwin slots with decoys so Linux decoding cannot read them by mistake.
         info.word3 = 0x5555_1111i32
         info.word4 = pid

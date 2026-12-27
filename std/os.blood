@@ -292,13 +292,10 @@ pub shareable extern service std.os.Libc {
     /// `int fcntl(int, int, ...)` is variadic on every target, so this one is too: Darwin arm64
     /// passes variadic arguments on the stack, so both bindings must mark the argument variadic.
     @target(os: "linux", os: "macos", os: "wasm")
-    fn fcntl_ptr(fd: i32, cmd: i32, ...arg: u64) -> i32 fails { std.os.Errno } = "fcntl";
+    priv fn fcntl_addr(fd: i32, cmd: i32, ...arg: std.ffi.CSize) -> i32 fails { std.os.Errno } = "fcntl";
     fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
-    fn pread(fd: i32, mut buf: [u8], offset: i64) -> i64 fails { std.os.Errno } = "pread";
     fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
-    fn writev(fd: i32, iov: [[u8]]) -> i64 fails { std.os.Errno } = "writev";
-    @target(os: "linux", os: "macos", os: "wasm")
-    fn fstat(fd: i32, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "fstat";
+    priv fn writev_iov(fd: i32, @ptr iov: [u64], count: i32) -> std.ffi.CSsize fails { std.os.Errno } = "writev";
     fn fsync(fd: i32) -> i32 fails { std.os.Errno } = "fsync";
     /// Takes the advisory lock `operation` (`LOCK_*`) on the file open as `fd`, holding it
     /// until the unlock, the descriptor's close or the process's exit.
@@ -320,7 +317,7 @@ pub shareable extern service std.os.Libc {
     @target(os: "linux", os: "macos", os: "wasm")
     fn getsockopt(fd: i32, level: i32, name: i32, mut value: std.os.SockValue, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "getsockopt";
     @target(os: "linux", os: "macos", os: "wasm")
-    fn ioctl(fd: i32, request: u64, ...mut value: std.os.SockValue) -> i32 fails { std.os.Errno } = "ioctl";
+    priv fn ioctl_raw(fd: i32, request: std.ffi.CULong, ...mut value: std.os.SockValue) -> i32 fails { std.os.Errno } = "ioctl";
     @target(os: "linux", os: "macos", os: "wasm")
     fn poll(mut fds: std.os.PollBatch, nfds: std.ffi.CNfds, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll";
     @target(os: "linux", os: "macos", os: "wasm")
@@ -337,6 +334,40 @@ pub shareable extern service std.os.Libc {
     fn getsockname(fd: i32, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "getsockname";
     @target(os: "linux", os: "macos", os: "wasm")
     fn getpeername(fd: i32, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "getpeername";
+}
+
+pub fn std.os.Libc.pread(fd: i32, mut buf: [u8], offset: i64) -> i64 needs { std.os.Libc } fails { std.os.Errno } {
+    provide { std.os.FdAtSys } { std.os.FdAtSys.pread(fd, mut buf, offset)? }
+}
+
+pub fn std.os.Libc.writev(fd: i32, iov: [[u8]]) -> i64 needs { std.os.Libc } fails { std.os.Errno } {
+    let n_iov = iov.len()
+    if n_iov > 1024 { fail std.os.Errno { code: std.os.EINVAL } }
+    let ilp32 = std.rt.linux_ilp32()
+    let pairs = Vec.with_capacity<u64>(if ilp32 { n_iov } else { n_iov * 2 })
+    for i in 0..n_iov {
+        let ptr = os_u8_slice_ptr(iov[i])
+        let len = iov[i].len()
+        if ilp32 {
+            pairs.push(ptr | (len << 32))
+        } else {
+            pairs.push(ptr)
+            pairs.push(len)
+        }
+    }
+    std.os.Libc.writev_iov(fd, pairs.view_of(), n_iov.to_i32())?.to_i64()
+}
+
+pub fn std.os.Libc.fstat(fd: i32, mut st: std.sys.CStat) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    provide { std.os.FdAtSys } { std.os.FdAtSys.fstat(fd, mut st)? }
+}
+
+pub fn std.os.Libc.ioctl(fd: i32, request: u64, mut value: std.os.SockValue) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.Libc.ioctl_raw(fd, std.ffi.CULong.from_u64(request), mut value)?
+}
+
+pub fn std.os.Libc.fcntl_ptr(fd: i32, cmd: i32, arg: u64) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.Libc.fcntl_addr(fd, cmd, std.ffi.CSize.from_u64(arg))?
 }
 
 pub fn std.os.close(move fd: std.os.Fd) needs { std.os.Libc } fails { std.os.Errno } {
@@ -486,7 +517,7 @@ priv fn env_state_get(slot: u8) -> u64 = @intrinsic("rt_state_get");
 priv fn env_store_u8(base: u64, off: u64, value: u8) = @intrinsic("rt_store_u8");
 
 @overflow(trap)
-priv fn env_u8_slice_ptr(s: [u8]) -> u64 = @intrinsic("rt_slice_ptr");
+priv fn os_u8_slice_ptr(s: [u8]) -> u64 = @intrinsic("rt_slice_ptr");
 
 /// Copies `name` and its trailing NUL into the caller's arena without initializing CStr's region.
 priv fn env_key_ptr(name: str) -> Option<EnvKeyPtr> needs { Arena } {
@@ -505,7 +536,7 @@ priv fn getenv_posix_str(name: str) -> str fails { NotFound } {
     if name.len <= ENV_STACK_KEY_MAX {
         let buf: [u8; 256] = [0; 256]
         for i in 0..name.len { buf[i] = name.byte(i) }
-        let key: EnvKeyPtr = EnvKeyPtr { addr: env_u8_slice_ptr(buf) }
+        let key: EnvKeyPtr = EnvKeyPtr { addr: os_u8_slice_ptr(buf) }
         let raw: std.ffi.CStr = provide { EnvRawSys } { EnvRawSys.getenv_raw(key) } ?? fail NotFound {}
         return try { raw.to_str()? } catch { Malformed { .. } => fail NotFound {} }
     }
@@ -522,7 +553,7 @@ priv fn getenv_posix_bytes(name: str) -> Option<std.bytes.Bytes> {
     if name.len <= ENV_STACK_KEY_MAX {
         let buf: [u8; 256] = [0; 256]
         for i in 0..name.len { buf[i] = name.byte(i) }
-        let key: EnvKeyPtr = EnvKeyPtr { addr: env_u8_slice_ptr(buf) }
+        let key: EnvKeyPtr = EnvKeyPtr { addr: os_u8_slice_ptr(buf) }
         let .Some(value) = provide { EnvRawSys } { EnvRawSys.getenv_raw(key) } else { return .None }
         return .Some(std.rt.cstr_bytes(value))
     }

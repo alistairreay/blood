@@ -129,6 +129,12 @@ test "term_exit: te_decode_stat_id handles 144-byte Darwin and Linux 64-bit layo
     assert id_la.ok == 1u32 && id_la.dev == 0x18u64 && id_la.ino == 0x5555_4444_3333u64
     assert id_la.fmt == TE_S_IFCHR.to_u64() && id_la.rdev == 0x8805u64
 
+    // Linux ARM stat64 has the full inode at byte 96.
+    let arm = la
+    arm[12] = 0x1_0000_0042
+    let id_arm = te_decode_stat_id(0u8, TE_ARCH_ARMV7, arm)
+    assert id_arm.ok == 1 && id_arm.ino == 0x1_0000_0042 && id_arm.fmt == id_la.fmt
+
     // Unknown arch or non-POSIX fails closed
     assert te_decode_stat_id(1u8, TE_ARCH_UNKNOWN, dx).ok == 0u32
     assert te_decode_stat_id(0u8, TE_ARCH_UNKNOWN, lx).ok == 0u32

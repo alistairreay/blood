@@ -102,6 +102,12 @@ test "addrinfo_layout captures Linux, Darwin, and Win64 ADDRINFOA ai_addr and ai
     let darwin = std.sys.addrinfo_layout_for_os(.MacOs)
     let windows = std.sys.addrinfo_layout_for_os(.Windows)
     let wasm = std.sys.addrinfo_layout_for_os(.Wasm)
+    if std.rt.linux_ilp32() {
+        assert linux.size == 32
+        assert linux.addr_off == 20 && linux.canonname_off == 24 && linux.next_off == 28
+        assert std.sys.addrinfo_layout() == linux
+        return
+    }
     assert linux.size == 48 && darwin.size == 48 && windows.size == 48
     assert linux.flags_off == 0 && darwin.flags_off == 0 && windows.flags_off == 0
     assert linux.family_off == 4 && darwin.family_off == 4 && windows.family_off == 4

@@ -521,10 +521,11 @@ priv fn th_test_wait_ge(st: u64, off: u64, want: u32) -> bool needs { ThreadSys 
 /// reports the exact count of live OS threads created and never queues or runs a job inline.
 @c_fn("th_test_wake_pthread_entry")
 @overflow(wrap)
-priv fn th_test_wake_pthread_entry(st: u64) -> u64 {
-    if st == 0u64 || std.os.target_os() >= 2u8 { return 0u64 }
+priv fn th_test_wake_pthread_entry(native: std.ffi.CSize) -> std.ffi.CSize {
+    let st = native.to_u64()
+    if st == 0u64 || std.os.target_os() >= 2u8 { return std.ffi.CSize.from_u64(0) }
     provide { std.os.Libc, ThreadSys } {
-        if !th_test_wait_ge(st, TH_T_READY, 1u32) { return 0u64 }
+        if !th_test_wait_ge(st, TH_T_READY, 1u32) { return std.ffi.CSize.from_u64(0) }
         let rounds: u32 = std.rt.atomic_load_at<u32>(st + TH_T_ROUNDS, std.sync.Ordering.Acquire)
         for r: u32 in 0u32..rounds {
             let open_step: u32 = r * 2u32 + 1u32
@@ -547,7 +548,7 @@ priv fn th_test_wake_pthread_entry(st: u64) -> u64 {
             let _ = std.rt.atomic_fetch_add_at<u32>(st + TH_T_ARR, 1u32, std.sync.Ordering.AcqRel)
         }
     }
-    0u64
+    std.ffi.CSize.from_u64(0)
 }
 
 priv fn th_test_storm_opener(st: u64, iters: u32) needs { std.os.Libc } {
@@ -591,7 +592,7 @@ test "term_wake_open and term_wake_close serialize concurrent Libc callers and r
     let st: u64 = th_test_alloc_zeroed()
     defer rt_free_host(st)
     let ok: bool = provide { std.tasks.Tasks = std.tasks.PoolTasks, std.os.Libc, TermHostSigSys, TermHostPosixSys, ThreadSys, ThTestThreadSym } {
-        if false { let _ = th_test_wake_pthread_entry(0u64) }
+        if false { let _ = th_test_wake_pthread_entry(std.ffi.CSize.from_u64(0)) }
         // Warm up state mapping and PoolTasks, and ensure any prior wake pipe is closed.
         let _ = std.os.term_wake_close()
         let (hw, ew) = std.os.term_wake_open()
@@ -780,10 +781,11 @@ test "term_host blocking wait and poll hand off runnable token to forked PoolTas
 /// reports the exact count of live OS threads created and never queues or runs a job inline.
 @c_fn("th_test_watch_pthread_entry")
 @overflow(wrap)
-priv fn th_test_watch_pthread_entry(st: u64) -> u64 {
-    if st == 0u64 || std.os.target_os() >= 2u8 { return 0u64 }
+priv fn th_test_watch_pthread_entry(native: std.ffi.CSize) -> std.ffi.CSize {
+    let st = native.to_u64()
+    if st == 0u64 || std.os.target_os() >= 2u8 { return std.ffi.CSize.from_u64(0) }
     provide { std.os.Libc, ThreadSys } {
-        if !th_test_wait_ge(st, TH_T_READY, 1u32) { return 0u64 }
+        if !th_test_wait_ge(st, TH_T_READY, 1u32) { return std.ffi.CSize.from_u64(0) }
         let idx: u32 = std.rt.atomic_fetch_add_at<u32>(st + TH_T_SLOT, 1u32, std.sync.Ordering.AcqRel)
         if idx < 4u32 {
             std.rt.atomic_store_at<u64>(st + TH_T_TIDS + idx.to_u64() * 8u64, std.perf.thread_id(), std.sync.Ordering.Release)
@@ -806,7 +808,7 @@ priv fn th_test_watch_pthread_entry(st: u64) -> u64 {
             if !th_test_wait_ge(st, TH_T_GO, open_step + 1u32) { break () }
         }
     }
-    0u64
+    std.ffi.CSize.from_u64(0)
 }
 
 test "th_watch_size rejects repeat and concurrent calls without leaking fds" {
@@ -816,7 +818,7 @@ test "th_watch_size rejects repeat and concurrent calls without leaking fds" {
     let st: u64 = th_test_alloc_zeroed()
     defer rt_free_host(st)
     let _ = provide { std.os.Libc, ThreadSys, ThTestThreadSym } {
-        if false { let _ = th_test_watch_pthread_entry(0u64) }
+        if false { let _ = th_test_watch_pthread_entry(std.ffi.CSize.from_u64(0)) }
         defer { th_unwatch_size(base) }
         let pool_quiet: bool = rt_atomic_load_u64(root_at(ROOT_POOL_PAGE), 0u64) == 0u64
         let fds_before: u64 = th_test_count_open_fds()

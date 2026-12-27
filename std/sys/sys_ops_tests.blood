@@ -347,8 +347,6 @@ test "empty fs has only its roots and refuses every tree mutation" {
 
 @target(os = "linux", os = "macos")
 priv extern service SparseSeekSys {
-    fn ftruncate(fd: i32, length: i64) -> i32 fails { std.os.Errno } = "ftruncate";
-    fn lseek(fd: i32, offset: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek";
     fn dup2(oldfd: i32, newfd: i32) -> i32 fails { std.os.Errno } = "dup2";
     fn dup(oldfd: i32) -> i32 fails { std.os.Errno } = "dup";
 }
@@ -372,10 +370,10 @@ test "read_to_end caps initial st_size pre-allocation at 16 MiB on a 1 GiB spars
             let huge: i64 = 1_073_741_824
             let wfd: std.os.Fd = std.os.open(path, std.os.O_RDWR | std.os.O_CREAT | std.os.O_TRUNC, 384)?
             defer std.os.close_quiet(move wfd)
-            let _ = SparseSeekSys.ftruncate(wfd.raw, huge)?
-            let _ = SparseSeekSys.lseek(wfd.raw, huge - 5, 0)?
+            std.os.ftruncate(mut wfd, huge.to_u64())?
+            let _ = wfd.lseek(huge - 5, std.os.SEEK_SET)?
             std.os.write_all(wfd, "hello")?
-            let _ = SparseSeekSys.lseek(wfd.raw, huge - 5, 0)?
+            let _ = wfd.lseek(huge - 5, std.os.SEEK_SET)?
             assert std.os.regular_file_size(wfd) == huge.to_u64()
             let saved_stdin: i32 = SparseSeekSys.dup(0)?
             defer {

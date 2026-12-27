@@ -281,6 +281,14 @@ priv fn std.net_sock_timeout_end_ns(raw: i32, opt: i32) -> Option<u64> needs { s
             .Err { code } => if code == std.os.ENOTSOCK || code == std.os.ENOPROTOOPT || code == std.os.EINVAL { return .None } else { fail std.os.Errno { code } },
         }
     }
+    if std.rt.linux_ilp32() {
+        if len.len < 8 { return .None }
+        let seconds = value.load_u32_le(0).to_i32()
+        let micros = value.load_u32_le(4).to_i32()
+        if seconds < 0 || micros < 0 || (seconds == 0 && micros == 0) { return .None }
+        let ns = seconds.to_u64() * 1_000_000_000 + micros.to_u64() * 1_000
+        return .Some(std.rt.add_sat_u64(std.rt.monotonic_ns(), ns))
+    }
     if len.len < 16u32 {
         return Option.None
     }
@@ -317,9 +325,17 @@ priv fn net_linux_set_send_timeout(raw: i32, ns: u64) fails { std.os.Errno } {
     if !(std.os.target() is .Linux) { fail std.os.Errno { code: std.os.ENOSYS } }
     let usec = if ns == 0 { 0 } else { (ns - 1) / 1_000 + 1 }
     let value = std.os.SockValue { bytes: [0; 128] }
-    std.os.SockValue.put_u64_le(mut value, 0, usec / 1_000_000)
-    std.os.SockValue.put_u64_le(mut value, 8, usec % 1_000_000)
-    let _ = provide { NetSys } { NetSys.setsockopt_timeval(raw, std.os.SOL_SOCKET, std.NET_SO_SNDTIMEO, value, 16)? }
+    let bytes: u32 = if std.rt.linux_ilp32() {
+        let sec = std.num.min<u64>(usec / 1_000_000, 0x7fff_ffff)
+        value.put_u32_le(0, sec.to_u32())
+        value.put_u32_le(4, (usec % 1_000_000).to_u32())
+        8
+    } else {
+        value.put_u64_le(0, usec / 1_000_000)
+        value.put_u64_le(8, usec % 1_000_000)
+        16
+    }
+    let _ = provide { NetSys } { NetSys.setsockopt_timeval(raw, std.os.SOL_SOCKET, std.NET_SO_SNDTIMEO, value, bytes)? }
 }
 
 /// Private libc seam for Linux `accept4(2)` (via `syscall(2)` so Darwin `-O0` links carry zero
@@ -329,21 +345,21 @@ priv fn net_linux_set_send_timeout(raw: i32, ns: u64) fails { std.os.Errno } {
 priv shareable extern service NetSys {
     @target(os: "linux")
     fn accept4_syscall(
-        nr: i64,
-        ...fd: i64,
+        nr: std.ffi.CLong,
+        ...fd: std.ffi.CLong,
         mut addr: std.os.SockAddrIn,
         mut len: std.os.SockLen,
-        flags: i64,
-    ) -> i64 fails { std.os.Errno } = "syscall";
+        flags: std.ffi.CLong,
+    ) -> std.ffi.CLong fails { std.os.Errno } = "syscall";
     @target(os: "linux")
     fn setsockopt_timeval(fd: i32, level: i32, name: i32, value: std.os.SockValue, len: u32) -> i32 fails { std.os.Errno } = "setsockopt";
-    fn send(fd: i32, buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send";
+    fn send(fd: i32, buf: [u8], flags: i32) -> std.ffi.CSsize fails { std.os.Errno } = "send";
     @target(os: "linux", os: "macos")
-    fn recv(fd: i32, mut buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv";
+    fn recv(fd: i32, mut buf: [u8], flags: i32) -> std.ffi.CSsize fails { std.os.Errno } = "recv";
     @target(os: "linux", os: "macos")
-    fn sendto(fd: i32, buf: [u8], flags: i32, addr: std.os.SockAddrIn, addrlen: u32) -> i64 fails { std.os.Errno } = "sendto";
+    fn sendto(fd: i32, buf: [u8], flags: i32, addr: std.os.SockAddrIn, addrlen: u32) -> std.ffi.CSsize fails { std.os.Errno } = "sendto";
     @target(os: "linux", os: "macos")
-    fn recvfrom(fd: i32, mut buf: [u8], flags: i32, mut addr: std.os.SockAddrIn, mut addrlen: std.os.SockLen) -> i64 fails { std.os.Errno } = "recvfrom";
+    fn recvfrom(fd: i32, mut buf: [u8], flags: i32, mut addr: std.os.SockAddrIn, mut addrlen: std.os.SockLen) -> std.ffi.CSsize fails { std.os.Errno } = "recvfrom";
 }
 
 /// The shortest and the longest a socket wait in a task scope stays in the kernel before it looks at
@@ -508,20 +524,27 @@ priv struct NetIov2 {
     b_len: u64,
 }
 
-/// 64-bit Linux `struct msghdr` (56 bytes): `iov` points at a stack [[NetIov2]] or [[KtlsIov1]]
-/// of `iovlen` entries, with optional ancillary `control` (null or a stack [[KtlsCmsgBuf]]).
+/// Each ARM iovec is one word containing its base and length.
+priv fn linux_iov(a: u64, na: u64, b: u64, nb: u64) -> NetIov2 {
+    if std.rt.linux_ilp32() {
+        NetIov2 { a_base: a | (na << 32), a_len: b | (nb << 32), b_base: 0, b_len: 0 }
+    } else {
+        NetIov2 { a_base: a, a_len: na, b_base: b, b_len: nb }
+    }
+}
+
+/// Aligned storage for Linux msghdr. Name and namelen are always zero.
 @derive(Copy)
 @repr(C)
-priv struct NetMsgHdr2 {
-    name: u64,
-    namelen: u32,
-    pad0: u32,
-    iov: u64,
-    iovlen: u64,
-    control: u64,
-    controllen: u64,
-    flags: i32,
-    pad1: i32,
+priv struct NetMsgHdr2 { priv words: [u64; 7] }
+
+priv fn linux_msg(iov: u64, count: u64, control: u64, len: u64) -> NetMsgHdr2 {
+    if std.rt.linux_ilp32() {
+        // msg_iov@8, msg_iovlen@12, msg_control@16, msg_controllen@20, msg_flags@24.
+        NetMsgHdr2 { words: [0, iov | (count << 32), control | (len << 32), 0, 0, 0, 0] }
+    } else {
+        NetMsgHdr2 { words: [0, 0, iov, count, control, len, 0] }
+    }
 }
 
 /// 64-bit Darwin `struct msghdr` layout (48 bytes: `msg_iovlen` is `int`, `msg_controllen` is `socklen_t`).
@@ -549,11 +572,12 @@ priv fn net_iov_addr(iov: NetIov2) -> u64 = @intrinsic("atomic_addr");
 /// instead of raising `SIGPIPE`) and explicit-offset `sendfile(2)`.
 @target(os: "linux")
 priv shareable extern service NetVecSys {
-    fn sendmsg(fd: i32, msg: NetMsgHdr2, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
+    fn sendmsg(fd: i32, msg: NetMsgHdr2, flags: i32) -> std.ffi.CSsize fails { std.os.Errno } = "sendmsg";
     /// Raw `sendfile` so the value-result `offset` survives a `-1` answer: Blood's fallible C
     /// calls drop out-parameter writes on the error path, and Darwin/Linux can move bytes and
     /// report an error together.
-    fn sendfile_raw(out_fd: i32, in_fd: i32, mut offset: i64, count: u64) -> i64 = "sendfile";
+    fn sendfile_raw(out_fd: i32, in_fd: i32, mut offset: std.ffi.COff, count: std.ffi.CSize) -> std.ffi.CSsize = "sendfile"
+    fn sendfile_large(out_fd: i32, in_fd: i32, mut offset: i64, count: std.ffi.CSize) -> std.ffi.CSsize = "sendfile64"
 }
 
 /// Darwin scatter-gather `sendmsg(2)` (sockets carry `SO_NOSIGPIPE`) and raw `sendfile(2)` in
@@ -579,7 +603,7 @@ priv shareable extern service NetErrnoSys {
 @target(os: "linux")
 priv shareable extern service NetPipeSys {
     fn pthread_sigmask(how: i32, set: std.sys.SigSet, mut old: std.sys.SigSet) -> i32 = "pthread_sigmask";
-    fn pthread_sigmask_no_old(how: i32, set: std.sys.SigSet, old: u64) -> i32 = "pthread_sigmask";
+    fn pthread_sigmask_no_old(how: i32, set: std.sys.SigSet, old: Option<std.ffi.Ptr<u8>>) -> i32 = "pthread_sigmask";
     fn sigpending(mut set: std.sys.SigSet) -> i32 = "sigpending";
     fn sigtimedwait(set: std.sys.SigSet, info: u64, timeout: std.os.Timespec) -> i32 = "sigtimedwait";
 }
@@ -859,7 +883,10 @@ priv fn accept_once(
         let flags: i64 = (std.os.SOCK_CLOEXEC | (if want_nonblock { std.os.SOCK_NONBLOCK } else { 0 })).to_i64()
         try {
             let fd: i64 = provide { NetSys } {
-                NetSys.accept4_syscall(nr, lraw.to_i64(), mut peer, mut peer_len, flags)?
+                NetSys.accept4_syscall(
+                    std.ffi.CLong.from_i64(nr), std.ffi.CLong.from_i64(lraw.to_i64()),
+                    mut peer, mut peer_len, std.ffi.CLong.from_i64(flags),
+                )?.to_i64()
             }
             AcceptedFd { raw: fd.to_i32(), cloexec: true, nonblock: want_nonblock }
         } catch {
@@ -961,7 +988,7 @@ priv fn posix_recv_flags(
     let cap: u64 = buf.len
     loop {
         let got: std.os.Attempt<u64> = try {
-            let r: i64 = provide { NetSys } { NetSys.recv(raw, mut buf, flags)? }
+            let r: i64 = provide { NetSys } { NetSys.recv(raw, mut buf, flags)?.to_i64() }
             if r < 0i64 || r.to_u64() > cap {
                 std.os.Attempt.Err { code: std.os.EIO }
             } else {
@@ -1066,7 +1093,7 @@ priv fn net_send_borrowed_flags(fd: std.os.BorrowedFd, bytes: [u8], flags: i32) 
     let head: [u8] = bytes[0..std.os.io_end(0, bytes.len)]
     loop {
         let got: std.os.Attempt<u64> = try {
-            let n: i64 = provide { NetSys } { NetSys.send(raw, head, flags)? }
+            let n: i64 = provide { NetSys } { NetSys.send(raw, head, flags)?.to_i64() }
             std.os.Attempt.Done { value: n.to_u64() }
         } catch {
             std.os.Errno { code } => std.os.interrupted(code),
@@ -1118,30 +1145,11 @@ priv fn std.send_vectored2_flags(fd: std.os.BorrowedFd, a: [u8], b: [u8], extra_
             return net_send_borrowed_flags(fd, if a_cap > 0u64 { a_slice } else { b_slice }, std.os.MSG_NOSIGNAL | extra_flags)?
         }
         let got: u64 = loop {
-            let iov: NetIov2 = if a_cap > 0u64 {
-                NetIov2 {
-                    a_base: net_slice_ptr(a_slice),
-                    a_len: a_cap,
-                    b_base: if b_cap > 0u64 { net_slice_ptr(b_slice) } else { 0u64 },
-                    b_len: b_cap,
-                }
-            } else {
-                NetIov2 { a_base: net_slice_ptr(b_slice), a_len: b_cap, b_base: 0u64, b_len: 0u64 }
-            }
-            let msg: NetMsgHdr2 = NetMsgHdr2 {
-                name: 0u64,
-                namelen: 0u32,
-                pad0: 0u32,
-                iov: net_iov_addr(iov),
-                iovlen: count.to_u64(),
-                control: 0u64,
-                controllen: 0u64,
-                flags: 0i32,
-                pad1: 0i32,
-            }
+            let iov = linux_iov(net_slice_ptr(a_slice), a_cap, net_slice_ptr(b_slice), b_cap)
+            let msg = linux_msg(net_iov_addr(iov), count.to_u64(), 0, 0)
             let attempt: std.os.Attempt<u64> = try {
                 let n: i64 = provide { NetVecSys } {
-                    NetVecSys.sendmsg(raw, msg, std.os.MSG_NOSIGNAL | extra_flags)?
+                    NetVecSys.sendmsg(raw, msg, std.os.MSG_NOSIGNAL | extra_flags)?.to_i64()
                 }
                 std.os.Attempt.Done { value: n.to_u64() }
             } catch {
@@ -1257,7 +1265,7 @@ priv fn net_sigpipe_unblock() fails { std.os.Errno } {
         return
     }
     let set: std.sys.SigSet = net_sigpipe_set()
-    let rc: i32 = provide { NetPipeSys } { NetPipeSys.pthread_sigmask_no_old(NET_LINUX_SIG_UNBLOCK, set, 0u64) }
+    let rc: i32 = provide { NetPipeSys } { NetPipeSys.pthread_sigmask_no_old(NET_LINUX_SIG_UNBLOCK, set, .None) }
     if rc != 0i32 {
         fail std.os.Errno { code: rc }
     }
@@ -1366,7 +1374,15 @@ pub fn std.os.sendfile(
         let (outcome, may_have_sigpipe): (Result<u64, i32>, bool) = loop {
             let off: i64 = offset.to_i64()
             let rc: i64 = provide { NetVecSys } {
-                NetVecSys.sendfile_raw(sock_raw, file_raw, mut off, count)
+                let size = std.ffi.CSize.from_u64(count)
+                if std.rt.linux_ilp32() {
+                    NetVecSys.sendfile_large(sock_raw, file_raw, mut off, size).to_i64()
+                } else {
+                    let native = std.ffi.COff.from_i64(off)
+                    let result = NetVecSys.sendfile_raw(sock_raw, file_raw, mut native, size)
+                    off = native.to_i64()
+                    result.to_i64()
+                }
             }
             if rc >= 0i64 {
                 let sent: u64 = rc.to_u64()
@@ -1470,9 +1486,9 @@ priv fn std.send_to_flags(fd: std.os.Fd, addr: std.sys.SocketAddr, bytes: [u8], 
         let got: std.os.Attempt<u64> = try {
             let n: i64 = provide { NetSys } {
                 if bytes.len == 0u64 {
-                    NetSys.sendto(raw, b"", std.os.MSG_NOSIGNAL | extra_flags, sin, namelen)?
+                    NetSys.sendto(raw, b"", std.os.MSG_NOSIGNAL | extra_flags, sin, namelen)?.to_i64()
                 } else {
-                    NetSys.sendto(raw, bytes, std.os.MSG_NOSIGNAL | extra_flags, sin, namelen)?
+                    NetSys.sendto(raw, bytes, std.os.MSG_NOSIGNAL | extra_flags, sin, namelen)?.to_i64()
                 }
             }
             std.os.Attempt.Done { value: n.to_u64() }
@@ -1571,9 +1587,9 @@ priv fn recv_from_slice_flags(fd: std.os.Fd, mut buf: [u8], flags: i32) -> std.s
         let got: std.os.Attempt<std.sys.DatagramInfo> = try {
             let n: i64 = provide { NetSys } {
                 if cap == 0u64 {
-                    NetSys.recvfrom(raw, mut scratch[0u64..1u64], flags, mut peer, mut peer_len)?
+                    NetSys.recvfrom(raw, mut scratch[0u64..1u64], flags, mut peer, mut peer_len)?.to_i64()
                 } else {
-                    NetSys.recvfrom(raw, mut buf[0u64..cap], flags, mut peer, mut peer_len)?
+                    NetSys.recvfrom(raw, mut buf[0u64..cap], flags, mut peer, mut peer_len)?.to_i64()
                 }
             }
             if n < 0i64 || n.to_u64() > recv_cap {

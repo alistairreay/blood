@@ -26,6 +26,8 @@ pub enum ThreadPtr {
     priv Raw { addr: u64 },
 }
 
+/// ThreadPtr is an FFI handle (one native ptr), including for join and detach.
+/// pthread_create writes the low pointer-sized word of a zeroed tid slot.
 priv shareable extern service ThreadSys {
     @target(os = "linux", os = "macos") fn create(mut tid: u64, attr: std.Option<ThreadPtr>, start: ThreadPtr, arg: ThreadPtr) -> i32 = "pthread_create";
     @target(os = "linux", os = "macos") fn detach(tid: ThreadPtr) -> i32 = "pthread_detach";
@@ -33,13 +35,13 @@ priv shareable extern service ThreadSys {
     /// OS-thread budget unit it held is released only once the kernel thread is gone.
     @target(os = "linux", os = "macos") fn join(tid: ThreadPtr, ret: std.Option<ThreadPtr>) -> i32 = "pthread_join";
     /// The calling thread's own `pthread_t` ([[pool_thread_exit_hook]]).
-    @target(os = "linux", os = "macos") fn self_id() -> u64 = "pthread_self";
+    @target(os = "linux", os = "macos") fn self_id() -> std.ffi.CULong = "pthread_self";
     @target(os = "linux", os = "macos") fn yield_now() -> i32 = "sched_yield";
-    @target(os = "linux", os = "macos") fn config(name: i32) -> i64 = "sysconf";
+    @target(os = "linux", os = "macos") fn config(name: i32) -> std.ffi.CLong = "sysconf";
     /// The CPUs this process may run on, as the `cpu_set_t` of `bytes` at `mask`: Linux's
     /// `sched_getaffinity`. A target without it never reaches the call ([[affinity_cpus]] asks
     /// `config` there), and the emitter stubs or drops the unused declaration.
-    @target(os = "linux") fn affinity(pid: i32, bytes: u64, mask: u64) -> i32 = "sched_getaffinity";
+    @target(os = "linux") fn affinity(pid: i32, bytes: std.ffi.CSize, mask: ThreadPtr) -> i32 = "sched_getaffinity";
     /// Installs the calling thread's private 64 KiB `sigaltstack` once after `@__blood_rt_init`
     /// enables crash handling; idempotent, no-op in `--lib` builds and when `BLOOD_BACKTRACE=0`.
     fn thread_init() = "__blood_rt_thread_init";
@@ -51,7 +53,7 @@ priv shareable extern service ThreadSys {
 /// The CPU clock of a thread, which any thread of the process may read ([[thread_look]]).
 @target(os = "linux", os = "macos")
 priv shareable extern service ThreadClockSys {
-    @target(os = "linux") fn clock_id(thread: u64, mut id: i32) -> i32 = "pthread_getcpuclockid";
+    @target(os = "linux") fn clock_id(thread: std.ffi.CULong, mut id: i32) -> i32 = "pthread_getcpuclockid";
     @target(os = "macos") fn thread_right() -> u32 = "mach_thread_self";
     @target(os = "macos") fn task_right() -> u32 = "task_self_trap";
     @target(os = "macos") fn drop_right(task: u32, right: u32) -> i32 = "mach_port_deallocate";
@@ -82,8 +84,8 @@ priv const DARWIN_THREAD_RUNNING: i32 = 1;
 @target(os = "linux", os = "macos")
 priv shareable extern service ThreadAttrSys {
     fn init(attr: ThreadPtr) -> i32 = "pthread_attr_init";
-    fn stack(attr: ThreadPtr, bytes: u64) -> i32 = "pthread_attr_setstacksize";
-    fn guard(attr: ThreadPtr, bytes: u64) -> i32 = "pthread_attr_setguardsize";
+    fn stack(attr: ThreadPtr, bytes: std.ffi.CSize) -> i32 = "pthread_attr_setstacksize";
+    fn guard(attr: ThreadPtr, bytes: std.ffi.CSize) -> i32 = "pthread_attr_setguardsize";
     @target(os = "macos") fn set_qos_class(attr: ThreadPtr, qos_class: u32, rel_prio: i32) -> i32 = "pthread_attr_set_qos_class_np";
     fn destroy(attr: ThreadPtr) -> i32 = "pthread_attr_destroy";
 }
@@ -124,7 +126,7 @@ priv fn pool_hook_addr() -> u64 {
 /// where the job found it: what the job carved there was its own scratch.
 priv shareable extern service JobSys { fn run(code: u64, env: u64) = "blood_rt_run_job"; }
 
-/// Malloc storage for an opaque pthread_attr_t: 56 bytes on Linux x86-64, 64 on Darwin arm64.
+/// Malloc storage for an opaque pthread_attr_t: 36 bytes on armhf, 56 on Linux x86-64, 64 on Darwin arm64.
 pub const THREAD_ATTR_BYTES: u64 = 64;
 
 /// Every worker's stack, as the main thread's default: the pthread default (512 KiB on Darwin,
@@ -1022,7 +1024,7 @@ pub fn affinity_cpus() -> u64 {
     if !std.os.linux() { return 0u64 }
     let mask: u64 = rt_alloc(CPU_SET_BYTES);
     if mask == 0u64 { return 0u64 }
-    let ok: bool = provide { ThreadSys } { ThreadSys.affinity(0i32, CPU_SET_BYTES, mask) == 0 };
+    let ok: bool = provide { ThreadSys } { ThreadSys.affinity(0, std.ffi.CSize.from_u64(CPU_SET_BYTES), thread_ptr(mask)) == 0 };
     let n: u64 = if ok { cpu_bits(mask) } else { 0u64 };
     rt_free(mask);
     n
@@ -1725,7 +1727,7 @@ pub fn cpu_count() -> u64 {
     }
     let granted: u64 = affinity_cpus();
     let key: i32 = if std.os.linux() { 84i32 } else { 58i32 };
-    let cores: i64 = if granted != 0u64 { granted.to_i64() } else { provide { ThreadSys } { ThreadSys.config(key) } };
+    let cores: i64 = if granted != 0u64 { granted.to_i64() } else { provide { ThreadSys } { ThreadSys.config(key).to_i64() } };
     let fresh: u64 = if cores < 1 { 1u64 } else { cores.to_u64() };
     if cores >= 1 { pool_st(root_at(ROOT_POOL_CPUS), fresh) }
     fresh
@@ -2965,7 +2967,7 @@ pub fn pool_reap_one_retired(page: u64) -> bool {
     }
     let os = std.os.target()
     if !(os is .Windows | .Wasm) {
-        let me: u64 = provide { ThreadSys } { ThreadSys.self_id() };
+        let me: u64 = provide { ThreadSys } { ThreadSys.self_id().to_u64() };
         if h == me {
             let _ = pool_retired_push(page, h);
             return false
@@ -3097,7 +3099,7 @@ priv fn pool_thread_exit_hook(page: u64, owes: bool) {
     }
     // POSIX with no handle in the ring: detach. A unit owed on a real page stays charged (a ring
     // that stayed full: the thread may still run); on a synthetic page it is returned at once.
-    let h: u64 = provide { ThreadSys } { ThreadSys.self_id() };
+    let h: u64 = provide { ThreadSys } { ThreadSys.self_id().to_u64() };
     provide { ThreadSys } { let _ = ThreadSys.detach(thread_ptr(h)) };
     if owes && !real { pool_budget_release(page, 1) }
 }
@@ -3131,7 +3133,7 @@ priv fn pool_exit_reap_unlock(page: u64) {
 priv fn pool_exit_push_self(page: u64, wh: u64) -> bool {
     let os = std.os.target()
     if !(os is .Windows | .Wasm) {
-        let h: u64 = provide { ThreadSys } { ThreadSys.self_id() };
+        let h: u64 = provide { ThreadSys } { ThreadSys.self_id().to_u64() };
         pool_retired_push_or_make_room(page, h)
     } else if os is .Windows {
         wh != 0 && pool_retired_push_or_make_room(page, wh)
@@ -5681,15 +5683,15 @@ priv fn spawn_worker_raw_publish(arg: u64, pub_page: u64, pub_slot: u64, created
     } else if std.os.target_os() == 3u8 {
         false
     } else {
-        if false { let _ = pool_thread_entry(0); () }
+        if false { let _ = pool_thread_entry(std.ffi.CSize.from_u64(0)); () }
         let storage: u64 = rt_alloc(THREAD_ATTR_BYTES);
         if storage == 0u64 { return false }
         let entry: u64 = std.ffi.CFn.raw(provide { PoolSys } { PoolSys.entry() });
         provide { ThreadSys, ThreadAttrSys } {
             let attr = thread_ptr(storage);
             let ready: bool = ThreadAttrSys.init(attr) == 0;
-            let sized: bool = ready && ThreadAttrSys.stack(attr, WORKER_STACK_BYTES) == 0
-                && ThreadAttrSys.guard(attr, WORKER_GUARD_BYTES) == 0;
+            let sized: bool = ready && ThreadAttrSys.stack(attr, std.ffi.CSize.from_u64(WORKER_STACK_BYTES)) == 0
+                && ThreadAttrSys.guard(attr, std.ffi.CSize.from_u64(WORKER_GUARD_BYTES)) == 0;
             if sized && std.os.target_os() == 1u8 {
                 let _ = ThreadAttrSys.set_qos_class(attr, MACOS_QOS_CLASS_USER_INITIATED, 0i32)
             }
@@ -6291,7 +6293,7 @@ pub fn pool_worker_main_win(start_a: u64) -> u32 {
         let guar: u32 = WIN_STACK_GUARANTEE_BYTES;
         let _ = provide { std.rt.WinRtSys } { std.rt.WinRtSys.set_thread_stack_guarantee(mut guar) };
     }
-    let _ = pool_thread_entry(arg);
+    let _ = pool_thread_run(arg);
     0u32
 }
 
@@ -7374,7 +7376,15 @@ priv fn pool_worker_recover(slot: u64, ctx_a: u64, step_trap: u8) {
 /// legacy [[BLOCKING_ENTRY_ARG]]) or the rescue thread ([[pool_rescue_main]]). Each ends with
 /// [[pool_thread_exit_hook]], so a budget unit it still owes is released only after it has exited.
 @c_fn("blood_rt_pool_entry") @overflow(trap)
-pub fn pool_thread_entry(arg: u64) -> u64 {
+pub fn pool_thread_entry(arg: std.ffi.CSize) -> std.ffi.CSize {
+    // pthread_create transports the all-ones blocking marker in a native pointer.
+    let raw = arg.to_u64()
+    let word = if rt_ptr_bytes() == 4 && raw == 0xffff_ffff { BLOCKING_ENTRY_ARG } else { raw }
+    std.ffi.CSize.from_u64(pool_thread_run(word))
+}
+
+@overflow(trap)
+priv fn pool_thread_run(arg: u64) -> u64 {
     defer if std.rt.lockdep_active_tls() { std.rt.lockdep_thread_exit() };
     if arg == BLOCKING_ENTRY_ARG { return blocking_worker_main_on(0, true) }
     if arg >= POOL_MAX_SLOTS {

@@ -346,7 +346,7 @@ priv fn det_alloc_run(bytes: u64, state_align: u64, parts_a: u64) {
 
 priv fn det_entry_addr() -> u64 {
     if std.os.target() is .Windows | .Wasm { return 0u64 }
-    if false { let _ = det_worker_entry(0u64) }
+    if false { let _ = det_worker_entry(std.ffi.CSize.from_u64(0)) }
     std.ffi.CFn.raw(provide { DetRuntimeSys } { DetRuntimeSys.entry() })
 }
 
@@ -374,8 +374,8 @@ pub fn det_run_lifecycle(run: u64, count: u64, entry_a: u64, dispatch_hook: (u64
             provide { ThreadAttrSys } {
                 let attr = ThreadPtr.Raw { addr: attr_mem }
                 if ThreadAttrSys.init(attr) == 0i32 {
-                    let sized = ThreadAttrSys.stack(attr, WORKER_STACK_BYTES) == 0i32
-                        && ThreadAttrSys.guard(attr, WORKER_GUARD_BYTES) == 0i32
+                    let sized = ThreadAttrSys.stack(attr, std.ffi.CSize.from_u64(WORKER_STACK_BYTES)) == 0i32
+                        && ThreadAttrSys.guard(attr, std.ffi.CSize.from_u64(WORKER_GUARD_BYTES)) == 0i32
                     if sized && count > 0u64 && parts_a != 0u64 { rt_store_u64(parts_a, DET_PARTS_THREADS_LIVE, 1u64) }
                     let worker: u64 = 0u64
                     while sized && worker < count {
@@ -736,10 +736,9 @@ pub fn det_worker_run(rec: u64) {
 
 /// Thread body of the worker whose record is at `rec`.
 @c_fn("blood_rt_det_entry")
-pub fn det_worker_entry(rec: u64) -> u64 {
-    if rec == 0u64 { return 0u64 }
-    det_worker_run(rec)
-    0u64
+pub fn det_worker_entry(rec: std.ffi.CSize) -> std.ffi.CSize {
+    if rec.to_u64() != 0 { det_worker_run(rec.to_u64()) }
+    std.ffi.CSize.from_u64(0)
 }
 
 priv fn det_hook_addr() -> u64 {

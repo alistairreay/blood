@@ -271,13 +271,13 @@ priv shareable extern service WinPerfSys {
 @target(os: "linux", os: "macos")
 priv shareable extern service PerfSys {
     priv fn perf_event_open(
-        nr: i64,
+        nr: std.ffi.CLong,
         ...mut attr: PerfEventAttr,
-        pid: i64,
-        cpu: i64,
-        group_fd: i64,
-        flags: u64,
-    ) -> i64 = "syscall";
+        pid: i32,
+        cpu: i32,
+        group_fd: i32,
+        flags: std.ffi.CULong,
+    ) -> std.ffi.CLong = "syscall";
     priv fn read_count(fd: i32, mut out: PerfCount, len: u64) -> i64 fails { std.os.Errno } = "read";
     priv fn read_scaled(fd: i32, mut out: PerfScaledCount, len: u64) -> i64 fails { std.os.Errno } = "read";
     priv fn read_group(fd: i32, mut out: PerfGroup, len: u64) -> i64 fails { std.os.Errno } = "read";
@@ -613,6 +613,14 @@ priv fn rusage_rss(raw: i64) -> Option<u64> {
 }
 priv fn ru_u64(v: i64) -> u64 { if v > 0i64 { v.to_u64() } else { 0u64 } }
 
+/// Linux rusage stores two timevals followed by longs. Index all 18
+/// fields in native words while keeping the aligned LP64-sized buffer.
+priv fn rusage_word(ru: CRusage, index: u64) -> i64 {
+    if !std.rt.linux_ilp32() { return ru.words[index] }
+    let pair = ru.words[index / 2]
+    if index % 2 == 0 { pair.to_i32().to_i64() } else { pair >> 32 }
+}
+
 /// Converts a `struct timeval` word pair from `CRusage` into nanoseconds without overflowing.
 /// On macOS `suseconds_t` is a signed 32-bit integer in a 64-bit slot, so mask and sign-extend
 /// the low 32 bits before clamping negatives to zero.
@@ -663,9 +671,9 @@ pub fn std.perf.wait4_rusage(pid: i32) -> (std.sys.Exit, std.perf.RusageDelta) n
         }
     }
     let is_linux: bool = std.os.linux()
-    let user_ns: u64 = ru_timeval_ns(ru.words[CRUSAGE_UTIME_SEC_WORD], ru.words[CRUSAGE_UTIME_USEC_WORD], is_linux)
-    let sys_ns: u64 = ru_timeval_ns(ru.words[CRUSAGE_STIME_SEC_WORD], ru.words[CRUSAGE_STIME_USEC_WORD], is_linux);
-    (std.sys.wait_exit(st.value), std.perf.RusageDelta { peak_rss_bytes: rusage_rss(ru.words[CRUSAGE_MAXRSS_WORD]), minor_faults: ru_u64(ru.words[CRUSAGE_MINFLT_WORD]), major_faults: ru_u64(ru.words[CRUSAGE_MAJFLT_WORD]), voluntary_csw: ru_u64(ru.words[CRUSAGE_NVCSW_WORD]), involuntary_csw: ru_u64(ru.words[CRUSAGE_NIVCSW_WORD]), user_ns, sys_ns })
+    let user_ns: u64 = ru_timeval_ns(rusage_word(ru, CRUSAGE_UTIME_SEC_WORD), rusage_word(ru, CRUSAGE_UTIME_USEC_WORD), is_linux)
+    let sys_ns: u64 = ru_timeval_ns(rusage_word(ru, CRUSAGE_STIME_SEC_WORD), rusage_word(ru, CRUSAGE_STIME_USEC_WORD), is_linux);
+    (std.sys.wait_exit(st.value), std.perf.RusageDelta { peak_rss_bytes: rusage_rss(rusage_word(ru, CRUSAGE_MAXRSS_WORD)), minor_faults: ru_u64(rusage_word(ru, CRUSAGE_MINFLT_WORD)), major_faults: ru_u64(rusage_word(ru, CRUSAGE_MAJFLT_WORD)), voluntary_csw: ru_u64(rusage_word(ru, CRUSAGE_NVCSW_WORD)), involuntary_csw: ru_u64(rusage_word(ru, CRUSAGE_NIVCSW_WORD)), user_ns, sys_ns })
 }
 
 /// Returns the host 1-minute load average via POSIX `getloadavg(3)` on Linux and macOS,
@@ -816,7 +824,7 @@ pub fn std.perf.peak_rss_bytes() -> Option<u64> {
     }
     let ru: CRusage = CRusage { words: [0i64; 18] }
     if provide { PerfSys } { PerfSys.getrusage(RUSAGE_SELF, mut ru) } != 0i32 { return .None }
-    rusage_rss(ru.words[CRUSAGE_MAXRSS_WORD])
+    rusage_rss(rusage_word(ru, CRUSAGE_MAXRSS_WORD))
 }
 
 @overflow(trap)
@@ -830,7 +838,7 @@ priv fn perf_open_typed(kind: u32, config: u64, group_fd: i32, read_format: u64,
     let nr: i64 = match std.os.host_cpu() { std.os.CpuArch.X86_64 => SYS_PERF_EVENT_OPEN_X86_64, std.os.CpuArch.Aarch64 => SYS_PERF_EVENT_OPEN_AARCH64, .Armv7 => SYS_PERF_EVENT_OPEN_ARMV7 }
     let attr: PerfEventAttr = PerfEventAttr { kind, size: PERF_ATTR_SIZE_VER0, config, sample_period: 0u64, sample_type: 0u64, read_format, flags, wakeup_events: 0u32, bp_type: 0u32, config1: 0u64 }
     let rc: i64 = provide { PerfSys } {
-        PerfSys.perf_event_open(nr, mut attr, 0i64, -1i64, group_fd.to_i64(), PERF_FLAG_FD_CLOEXEC)
+        PerfSys.perf_event_open(std.ffi.CLong.from_i64(nr), mut attr, 0, -1, group_fd, std.ffi.CULong.from_u64(PERF_FLAG_FD_CLOEXEC)).to_i64()
     }
     if rc < 0i64 || rc > 2147483647i64 {
         -1i32
@@ -1941,7 +1949,7 @@ priv fn perf_sampler_open(pid: i32, freq_hz: u64, ring_pages: u64) -> Option<std
     let freq: u64 = perf_clamp_freq(freq_hz)
     let nr: i64 = match std.os.host_cpu() { std.os.CpuArch.X86_64 => SYS_PERF_EVENT_OPEN_X86_64, std.os.CpuArch.Aarch64 => SYS_PERF_EVENT_OPEN_AARCH64, .Armv7 => SYS_PERF_EVENT_OPEN_ARMV7 }
     let attr: PerfEventAttr = PerfEventAttr { kind: PERF_TYPE_HARDWARE, size: PERF_ATTR_SIZE_VER0, config: PERF_COUNT_HW_CPU_CYCLES, sample_period: freq, sample_type: PERF_SAMPLE_IP | PERF_SAMPLE_CALLCHAIN, read_format: 0u64, flags: PERF_ATTR_SAMPLE_FLAGS, wakeup_events: PERF_WAKEUP_WATERMARK, bp_type: 0u32, config1: 0u64 }
-    let rc: i64 = provide { PerfSys } { PerfSys.perf_event_open(nr, mut attr, pid.to_i64(), -1i64, -1i64, PERF_FLAG_FD_CLOEXEC) }
+    let rc: i64 = provide { PerfSys } { PerfSys.perf_event_open(std.ffi.CLong.from_i64(nr), mut attr, pid, -1, -1, std.ffi.CULong.from_u64(PERF_FLAG_FD_CLOEXEC)).to_i64() }
     if rc < 0i64 || rc > 2147483647i64 { return .None }
     let fd: i32 = rc.to_i32()
     let base: u64 = provide { PerfSys } { PerfSys.mmap(0u64, total, std.rt.PROT_READ | std.rt.PROT_WRITE, PERF_MAP_SHARED, fd, 0u64) }

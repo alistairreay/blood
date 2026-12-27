@@ -236,7 +236,8 @@ priv fn thread_page_align(queried: u64) -> u64 {
 priv fn thread_clamp_and_round(raw: u64, min_bytes: u64, align: u64) -> std.Option<u64> {
     let clamped = std.num.max(raw, min_bytes)
     let mask = align - 1
-    if clamped > std.u64.MAX - mask { return .None }
+    let max_stack = if linux_ilp32() { 0xffff_ffffu64 } else { std.u64.MAX }
+    if clamped > max_stack - mask { return .None }
     .Some((clamped + mask) & (mask ^ std.u64.MAX))
 }
 
@@ -309,7 +310,7 @@ priv fn thread_resolve_stack_bytes(requested: std.Option<u64>) -> std.Option<u64
         .Some(THREAD_MACOS_SC_STACK_MIN)
     }
     let sys_raw = match key {
-        .Some(config_key) => provide { ThreadSys } { ThreadSys.config(config_key) },
+        .Some(config_key) => provide { ThreadSys } { ThreadSys.config(config_key).to_i64() },
         .None => 0,
     }
     let sys_min = if sys_raw > 0 { sys_raw.to_u64() } else { 0 }
@@ -488,9 +489,9 @@ pub fn thread_posix_create(
         rt_free_host(attr_mem)
         return ThreadSpawnResult { cb: 0, id: 0, errno: init_rc }
     }
-    let stack_rc = provide { ThreadAttrSys } { ThreadAttrSys.stack(attr, stack_bytes) }
+    let stack_rc = provide { ThreadAttrSys } { ThreadAttrSys.stack(attr, std.ffi.CSize.from_u64(stack_bytes)) }
     let guard_rc = if stack_rc == 0 {
-        provide { ThreadAttrSys } { ThreadAttrSys.guard(attr, WORKER_GUARD_BYTES) }
+        provide { ThreadAttrSys } { ThreadAttrSys.guard(attr, std.ffi.CSize.from_u64(WORKER_GUARD_BYTES)) }
     } else {
         stack_rc
     }
@@ -644,7 +645,7 @@ pub fn thread_spawn_raw(
         thread_release_staged(parts_addr)
         thread_spawn_failed(errno)
     } else {
-        if false { let _ = thread_entry(0) }
+        if false { let _ = thread_entry(std.ffi.CSize.from_u64(0)) }
         let entry_addr = std.ffi.CFn.raw(provide { ThreadEntryPosixSys } { ThreadEntryPosixSys.entry() })
         let created = thread_posix_create(entry_addr, cb, id, resolved_stack, parts_addr)
         if created.cb != 0 {
@@ -677,7 +678,7 @@ priv fn thread_win_set_description_fn() -> u64 {
 priv fn thread_apply_name(name_addr: u64) {
     if std.os.target() is .Linux {
         provide { ThreadSys, ThreadNameLinuxSys } {
-            let self_id = ThreadSys.self_id()
+            let self_id = ThreadSys.self_id().to_u64()
             let _ = ThreadNameLinuxSys.set_name(.Raw(self_id), .Raw(name_addr))
         }
     } else if std.os.target() is .MacOs {
@@ -833,10 +834,9 @@ pub fn thread_worker_run(cb: u64) {
 /// Registered in `compiler.unit_name_is_step_uncounted` and `INTERNAL_EXPORT_HOOKS`.
 @c_fn("blood_rt_thread_entry")
 @cold
-pub fn thread_entry(cb: u64) -> u64 {
-    if cb == 0 { return 0 }
-    thread_worker_run(cb)
-    0
+pub fn thread_entry(cb: std.ffi.CSize) -> std.ffi.CSize {
+    if cb.to_u64() != 0 { thread_worker_run(cb.to_u64()) }
+    std.ffi.CSize.from_u64(0)
 }
 
 /// Windows `LPTHREAD_START_ROUTINE` trampoline for dedicated OS threads: reserves the 32 KiB
@@ -946,7 +946,7 @@ pub fn thread_join(jparts_addr: u64) -> (u64, u64) {
             }
         }
     } else {
-        let self_tid = provide { ThreadSys } { ThreadSys.self_id() }
+        let self_tid = provide { ThreadSys } { ThreadSys.self_id().to_u64() }
         // An unjoined joinable `pthread_t` cannot be recycled before `pthread_join`, and
         // `THREAD_DONE_OFF` is stored before thread-exit destructors run.
         if self_tid == os_tid {

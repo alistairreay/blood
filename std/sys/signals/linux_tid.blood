@@ -28,7 +28,8 @@ priv shareable extern service LinuxSigPthreadSym {
 /// atomics on `RtRoot[ROOT_SIGNALS_TABLE]` and the raw futex lock (zero Blood heap allocations).
 @c_fn("blood_sys_linux_sig_tls_dtor")
 @overflow(wrap)
-priv fn linux_sig_tls_dtor(val: u64) {
+priv fn linux_sig_tls_dtor(arg: std.ffi.CSize) {
+    let val = arg.to_u64()
     if !std.os.linux() || val == 0u64 { return () };
     let tbl: u64 = std.rt.atomic_load_at<u64>(
         std.rt.root_at(std.rt.ROOT_SIGNALS_TABLE),
@@ -55,7 +56,7 @@ priv fn linux_sig_tls_dtor(val: u64) {
 priv fn linux_tls_key_ensure(tbl: u64) -> u32 fails { std.os.Errno } {
     if std.os.linux() {
         // Keep the `@c_fn` symbol reachable for `@c_symbol("blood_sys_linux_sig_tls_dtor")`.
-        if false { linux_sig_tls_dtor(0u64) };
+        if false { linux_sig_tls_dtor(std.ffi.CSize.from_u64(0)) };
         let st_a: u64 = tbl + SIG_TBL_LINUX_TLS_KEY_STATE;
         let key_a: u64 = tbl + SIG_TBL_LINUX_TLS_KEY;
         loop {
@@ -124,7 +125,7 @@ priv fn linux_tid_seq_next(tbl: u64) -> u64 fails { std.os.Errno } {
     let seq_a: u64 = tbl + SIG_TBL_LINUX_TID_SEQ;
     loop {
         let cur: u64 = std.rt.atomic_load_at<u64>(seq_a, std.sync.Ordering.Relaxed);
-        if cur == std.u64.MAX { fail std.os.Errno { code: std.os.EAGAIN } };
+        if cur == std.u64.MAX || (std.rt.linux_ilp32() && cur >= 0xffff_ffff) { fail std.os.Errno { code: std.os.EAGAIN } };
         let next: u64 = cur + 1u64;
         let (_, won): (u64, bool) = std.rt.atomic_cas_at<u64>(
             seq_a, cur, next, std.sync.Ordering.Relaxed, std.sync.Ordering.Relaxed,

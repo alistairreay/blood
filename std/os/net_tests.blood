@@ -1111,10 +1111,10 @@ test "sendfile to a closed socket returns EPIPE without killing under SIG_IGN an
                 let _ = try std.sys.ProcSys.linux_sigaction(std.os.SIGPIPE, .Some(orig_sa), mut dummy)
                 let set: std.sys.SigSet = net_sigpipe_set()
                 let how: i32 = if orig_blocked { NET_LINUX_SIG_BLOCK } else { NET_LINUX_SIG_UNBLOCK }
-                let _ = provide { NetPipeSys } { NetPipeSys.pthread_sigmask_no_old(how, set, 0u64) }
+                let _ = provide { NetPipeSys } { NetPipeSys.pthread_sigmask_no_old(how, set, .None) }
             }
             if orig_blocked {
-                let _ = provide { NetPipeSys } { NetPipeSys.pthread_sigmask_no_old(NET_LINUX_SIG_UNBLOCK, net_sigpipe_set(), 0u64) }
+                let _ = provide { NetPipeSys } { NetPipeSys.pthread_sigmask_no_old(NET_LINUX_SIG_UNBLOCK, net_sigpipe_set(), .None) }
             }
             for handler in [std.os.SIG_IGN, std.os.SIG_DFL] {
                 let act: std.os.LinuxSigaction = std.os.LinuxSigaction { handler, mask: [0u64; 16], flags: 0i32, pad: 0i32, restorer: 0u64 }
@@ -1163,7 +1163,7 @@ test "sendfile preserves pre-existing pending SIGPIPE and drains fresh SIGPIPE w
             let dummy: std.os.LinuxSigaction = std.os.LinuxSigaction { handler: 0u64, mask: [0u64; 16], flags: 0i32, pad: 0i32, restorer: 0u64 }
             let _ = try std.sys.ProcSys.linux_sigaction(std.os.SIGPIPE, .Some(orig_sa), mut dummy)
             if !orig_blocked {
-                let _ = provide { NetPipeSys } { NetPipeSys.pthread_sigmask_no_old(NET_LINUX_SIG_UNBLOCK, net_sigpipe_set(), 0u64) }
+                let _ = provide { NetPipeSys } { NetPipeSys.pthread_sigmask_no_old(NET_LINUX_SIG_UNBLOCK, net_sigpipe_set(), .None) }
             }
         }
         let dfl: std.os.LinuxSigaction = std.os.LinuxSigaction { handler: std.os.SIG_DFL, mask: [0u64; 16], flags: 0i32, pad: 0i32, restorer: 0u64 }

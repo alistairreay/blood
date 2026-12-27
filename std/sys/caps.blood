@@ -25,9 +25,9 @@ priv const CAPS_MEMBARRIER_PRIVATE_EXPEDITED: i64 = 8i64;
 @target(os: "linux")
 priv shareable extern service CapsLinux {
     fn uring_setup(
-        nr: i64, ...entries: u32, @ptr mut params: [u64],
-    ) -> i64 fails { std.os.Errno } = "syscall"
-    fn membarrier(nr: i64, ...cmd: i32, flags: u32, cpu_id: i32) -> i64 fails { std.os.Errno } = "syscall";
+        nr: std.ffi.CLong, ...entries: u32, @ptr mut params: [u64],
+    ) -> std.ffi.CLong fails { std.os.Errno } = "syscall"
+    fn membarrier(nr: std.ffi.CLong, ...cmd: i32, flags: u32, cpu_id: i32) -> std.ffi.CLong fails { std.os.Errno } = "syscall";
 }
 
 @target(os: "macos")
@@ -209,7 +209,7 @@ priv fn probe_uring_flags(flags: u32) -> std.sys.CapState {
     params[1] = flags.to_u64()
     provide { CapsLinux } {
         try {
-            let raw: i64 = CapsLinux.uring_setup(CAPS_SYS_IO_URING_SETUP, 1u32, mut params)?
+            let raw: i64 = CapsLinux.uring_setup(std.ffi.CLong.from_i64(CAPS_SYS_IO_URING_SETUP), 1u32, mut params)?.to_i64()
             if raw >= 0i64 {
                 let f: std.os.Fd = std.os.from_raw(raw.to_i32())
                 provide { std.os.Libc } { std.os.close_quiet(move f) }
@@ -245,7 +245,7 @@ priv fn probe_membarrier_private_expedited() -> std.sys.CapState {
     }
     provide { CapsLinux } {
         try {
-            let rc: i64 = CapsLinux.membarrier(nr, CAPS_MEMBARRIER_CMD_QUERY, 0u32, 0i32)?
+            let rc: i64 = CapsLinux.membarrier(std.ffi.CLong.from_i64(nr), CAPS_MEMBARRIER_CMD_QUERY, 0u32, 0i32)?.to_i64()
             if rc >= 0i64 && (rc & CAPS_MEMBARRIER_PRIVATE_EXPEDITED) != 0i64 {
                 std.sys.CapState.Yes
             } else {

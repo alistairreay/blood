@@ -149,6 +149,12 @@ pub struct std.sys.AddrInfoLayout {
 
 /// Default `struct addrinfo` / `ADDRINFOA` layout for `os` (`.Linux` assumes glibc or musl).
 pub fn std.sys.addrinfo_layout_for_os(os: std.os.Os) -> std.sys.AddrInfoLayout {
+    if os is .Linux && std.rt.linux_ilp32() {
+        return std.sys.AddrInfoLayout {
+            size: 32, flags_off: 0, family_off: 4, socktype_off: 8, protocol_off: 12,
+            addrlen_off: 16, addr_off: 20, canonname_off: 24, next_off: 28,
+        }
+    }
     let linux_order: bool = os is .Linux
     std.sys.AddrInfoLayout {
         size: 48u64,
@@ -161,6 +167,11 @@ pub fn std.sys.addrinfo_layout_for_os(os: std.os.Os) -> std.sys.AddrInfoLayout {
         canonname_off: if linux_order { 32u64 } else { 24u64 },
         next_off: 40u64,
     }
+}
+
+priv fn addrinfo_ptr(base: u64, off: u64) -> u64 {
+    if std.rt.linux_ilp32() { std.rt.dns_read_u32_le(base, off).to_u64() }
+    else { std.rt.dns_read_u64(base, off) }
 }
 
 /// Android shares the Linux tag. With `AI_CANONNAME` off, Bionic leaves the first pointer
@@ -283,7 +294,7 @@ priv fn collect_addrinfo(head_addr: u64, layout: std.sys.AddrInfoLayout) -> Vec<
         } else {
             std.rt.dns_read_u32_le(cur, layout.addrlen_off).to_u64()
         }
-        let sa: u64 = std.rt.dns_read_u64(cur, layout.addr_off)
+        let sa = addrinfo_ptr(cur, layout.addr_off)
         if sa != 0u64 {
             if family == std.os.AF_INET && addrlen >= std.sys.SOCKADDR_IN_LEN.to_u64() {
                 let ip4: [u8; 4] = std.rt.dns_read_ipv4(sa, std.sys.SIN_ADDR_OFF)
@@ -293,7 +304,7 @@ priv fn collect_addrinfo(head_addr: u64, layout: std.sys.AddrInfoLayout) -> Vec<
                 push_unique_addr(mut out, move std.sys.format_ipv6(ip6))
             }
         }
-        cur = std.rt.dns_read_u64(cur, layout.next_off)
+        cur = addrinfo_ptr(cur, layout.next_off)
     }
     out
 }
@@ -382,7 +393,7 @@ pub layer std.sys.Dns.Live: std.sys.Dns {
         defer {
             provide { std.sys.DnsSys } { std.sys.DnsSys.freeaddrinfo(head) }
         }
-        let layout = if std.os.linux() {
+        let layout = if std.os.linux() && !std.rt.linux_ilp32() {
             linux_addrinfo_layout(std.rt.dns_read_u64(head.raw(), 24))
         } else {
             std.sys.addrinfo_layout()

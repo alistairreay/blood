@@ -863,7 +863,7 @@ priv fn c_emit_wasm_host_leave(mut out: str, fe: FnEmitter, leave_id: Option<u64
     }
 }
 
-priv fn c_emit_call_inst(mut out: str, mut fe: FnEmitter, mut memo: EmitMemo, ctx: CCallEmitCtx, spec: CCalleeSpec, ret_stk: str) fails { BodyGap } {
+priv fn c_emit_call_inst(mut out: str, mut fe: FnEmitter, mut memo: EmitMemo, ctx: CCallEmitCtx, spec: CCalleeSpec, ret_stk: str, ret_agg: Option<CAgg>) fails { BodyGap } {
     let CCallEmitCtx { c, m, ret, meta, res } = ctx
     let callee: view str = spec.callee
     let call_id = meta.call_id
@@ -896,7 +896,7 @@ priv fn c_emit_call_inst(mut out: str, mut fe: FnEmitter, mut memo: EmitMemo, ct
                 emit_ir4(mut out, fe, "  %cbraw_~n = call ~0~1 ~2\n  ~3 = icmp ne ~1 %cbraw_~n, 0\n", call_id, attr, llvm_scalar(scalar), callee, res)
             } else { emit_ir4(mut out, fe, "  ~0 = call ~1~2 ~3\n", 0, res, attr, llvm_scalar(scalar), callee) }
         }
-        CRet.StructVal { def } => return c_agg_result(mut out, mut fe, c, m, mut memo, meta.dst, def, ret_stk, callee, leave_id)?
+        CRet.StructVal { def } => return c_agg_result(mut out, mut fe, c, m, mut memo, meta.dst, def, ret_stk, callee, leave_id, ret_agg)?
         CRet.TargetInt { kind, signed } => {
             // The target's C integer, widened back to the word its `std.ffi` wrapper's cell holds.
             let scalar = c_target_int_scalar(c.target, kind, signed)
@@ -1064,9 +1064,14 @@ pub fn c_call(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo:
     }
     if is_addr { c_symbol_addr_load(mut out, mut fe, c, m, mut memo, dst, missing_sym)?; return }
     let s = CSite { types: Vec.new(), operands: Vec.new(), guards: Vec.new(), strings: Vec.new(), copies: Vec.new() }
-    s.aggs = c_sig_abi(m, mut memo, c.target, sig)?.params
+    let CSigAbi { ret: ret_agg, params: aggs } = c_sig_abi(m, mut memo, c.target, sig)?
+    s.aggs = aggs
     let fixed: u64 = match sig.variadic_from { Option.None => sig.params.len(), Option.Some(value) => value.to_u64() }
-    let ret_stk: str = match sig.ret { CRet.StructVal { def } => c_ret_storage(mut fe, c, m, mut memo, mut s, dst, def)?, _ => "" }
+    let ret_stk: str = if sig.ret is .StructVal { def } {
+        if ret_agg is .Some(a) {
+            c_ret_storage(mut fe, m, mut memo, mut s, dst, def, a)?
+        } else { fail BodyGap { reason: "missing C record result classification" } }
+    } else { "" }
     let super_stk: str = if objc_super_sel is Option.Some { c_slot(mut fe) } else { "" }
     let plan = c_plan_cb_ctx(c, m, memo.abi, sig, args)?
     let args_ctx = CArgsCtx { c, m, sig, args, fixed, objc_sel, objc_super_sel, plan }
@@ -1091,7 +1096,7 @@ pub fn c_call(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo:
     if wasm_gate is WasmHostGate.Guard {
         emit_ir0(mut out, fe, "  %whprev_~n = call i32 @__blood_wasm_host_enter()\n", call_id)
     }
-    c_emit_call_inst(mut out, mut fe, mut memo, emit_ctx, spec, ret_stk)?
+    c_emit_call_inst(mut out, mut fe, mut memo, emit_ctx, spec, ret_stk, ret_agg)?
     if wasm_gate is WasmHostGate.Guard {
         push_wasm_host_latch_decls(mut fe.traps, c.rt_mode)
     }

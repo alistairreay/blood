@@ -225,8 +225,10 @@ pub fn collect_ccall_decls(m: BirModule, mut memo: EmitMemo, target: LlvmTarget,
     match sig.ret {
         CRet.NullableCStr => set.push(c_decl("llvm.memset.p0.i64", DECL_MEMSET))
         CRet.Handle { nullable } => if nullable { set.push(c_decl("llvm.memset.p0.i64", DECL_MEMSET)) }
-        CRet.StructVal { def } if !(sig.kind is FfiKind.Address) => {
-            if c_agg_needs_prezero(c_aggregate(m, mut memo, target, def)?) {
+        CRet.StructVal { .. } if !(sig.kind is FfiKind.Address) => {
+            // Variadic ARMv7 calls return even homogeneous aggregates via the base ABI.
+            let abi = c_sig_abi(m, mut memo, target, sig)?
+            if abi.ret is .Some(a) && c_agg_needs_prezero(a) {
                 set.push(c_decl("llvm.memset.p0.i64", DECL_MEMSET))
             }
         }

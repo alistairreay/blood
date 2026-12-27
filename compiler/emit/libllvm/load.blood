@@ -34,13 +34,14 @@ priv struct LibllvmLoadedState {
 
 /// LLVM target backend architectures Blood registers in-process before `PoolTasks` fan-out.
 @derive(Copy)
-priv enum LlvmArch { X86, AArch64, WebAssembly }
+priv enum LlvmArch { X86, AArch64, WebAssembly, Arm }
 
 priv fn libllvm_arch_name(a: LlvmArch) -> str {
     match a {
         LlvmArch.X86 => "X86"
         LlvmArch.AArch64 => "AArch64"
         LlvmArch.WebAssembly => "WebAssembly"
+        .Arm => "ARM"
     }
 }
 
@@ -49,6 +50,7 @@ priv fn libllvm_arch_bit(a: LlvmArch) -> u32 {
         LlvmArch.X86 => 1u32
         LlvmArch.AArch64 => 2u32
         LlvmArch.WebAssembly => 4u32
+        .Arm => 8
     }
 }
 
@@ -58,6 +60,7 @@ priv fn libllvm_arch_bit(a: LlvmArch) -> u32 {
 priv fn libllvm_arch_for(triple: str, target_os: std.os.Os, win_proc_arch: str, host_cpu: std.os.CpuArch) -> LlvmArch {
     let parts = triple.split("-")
     let head: str = if parts.len() > 0u64 { parts[0].clone() } else { "" }
+    if head.starts_with("armv7") { return .Arm }
     if head.starts_with("aarch64") || head.starts_with("arm64") { return LlvmArch.AArch64 }
     if head.starts_with("x86_64") || head.starts_with("i686") || head.starts_with("i386") { return LlvmArch.X86 }
     if head.starts_with("wasm32") || head.starts_with("wasm64") { return LlvmArch.WebAssembly }
@@ -65,6 +68,7 @@ priv fn libllvm_arch_for(triple: str, target_os: std.os.Os, win_proc_arch: str, 
         if std.bytes.eq_ignore_ascii_case(win_proc_arch, 0u64, win_proc_arch.len, "ARM64") { LlvmArch.AArch64 } else { LlvmArch.X86 }
     } else {
         match host_cpu {
+            .Armv7 => .Arm
             std.os.CpuArch.Aarch64 => LlvmArch.AArch64
             std.os.CpuArch.X86_64 => LlvmArch.X86
         }

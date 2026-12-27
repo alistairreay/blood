@@ -172,18 +172,18 @@ priv fn report_dispatch_module() -> compiler.BirModule {
 
 priv fn eval_test_case(m: compiler.BirModule, idx: u64, words: Vec<u64>, budget: Budget, target_os: Option<u8>) -> TestVerdict {
     let ix = test_index(m)
-    eval_test_case_in(m, mut ix, idx, words, budget, target_os)
+    eval_test_case_in(m, mut ix, idx, words, budget, target_os, .B64)
 }
 
 priv fn eval_test_sweep(m: compiler.BirModule, count: u64, budget: Budget, target_os: Option<u8>) -> Vec<TestVerdict> {
     let ix = test_index(m)
-    [eval_test_case_in(m, mut ix, i, [], budget, target_os) for i in 0..count]
+    [eval_test_case_in(m, mut ix, i, [], budget, target_os, .B64) for i in 0..count]
 }
 
-pub fn eval_test_fn(m: compiler.BirModule, func: u32, args: Vec<Val>, budget: Budget, target_os: Option<u8>) -> TestVerdict {
+pub fn eval_test_fn(m: compiler.BirModule, func: u32, args: Vec<Val>, budget: Budget, target_os: Option<u8>, ptr_width: compiler.PtrWidth = .B64) -> TestVerdict {
     if func.to_u64() >= m.functions.len() { return TestVerdict.Gap { what: "entry $func outside function table" } }
     let bc = bc_new(m); let cap = TraceCapture {}
-    eval_verdict_indexed(m, eval_callees(m), func, args, budget, target_os, mut bc, mut cap)
+    eval_verdict_indexed(m, eval_callees(m), func, args, budget, target_os, ptr_width, mut bc, mut cap)
 }
 
 /// Like `eval_test_case_taped`, seeding the VM cooperative fiber scheduler from `fiber_seed` so
@@ -193,7 +193,7 @@ pub fn eval_test_case_sim(m: compiler.BirModule, mut ix: TestIndex, idx: u64, wo
     let args = try { eval_dispatch_args_of(m, entry, idx, words)? } catch { Gap { what } => return TestVerdict.Gap { what } }
     let deadline = NoDeadline {}
     let cov = EdgeCoverage {}
-    eval_verdict_deadline(m, ix.callees, entry, args, budget, target_os, mut ix.bc, mut cap, mut cov, mut deadline, Option<u64>.Some(fiber_seed))
+    eval_verdict_deadline(m, ix.callees, entry, args, budget, target_os, .B64, mut ix.bc, mut cap, mut cov, mut deadline, Option<u64>.Some(fiber_seed))
 }
 
 test "eval_test_sweep opens empty-names report entry with zero-padded case words and reports exact verdicts" {
@@ -378,8 +378,8 @@ test "Audit5 P1-1: eval_test_case_timed and eval_test_case_in seed cap.tape for 
     let m = interp_module([f_disp, f_test, f_pick])
     attach_tape_test_metadata(mut m, [interp_callee("test.dispatch"), interp_callee("test.taped"), interp_callee("std.Tape.pick")])
     let ix = test_index(m)
-    assert eval_test_case_timed(m, mut ix, 0, [], Budget { max_steps: 4096 }, Option<u8>.None, 0) is TimedTestVerdict.Finished { verdict: TestVerdict.Pass { .. } }
-    assert eval_test_case_in(m, mut ix, 0, [7u64], Budget { max_steps: 4096 }, Option<u8>.None) is TestVerdict.Pass { .. }
+    assert eval_test_case_timed(m, mut ix, 0, [], Budget { max_steps: 4096 }, Option<u8>.None, .B64, 0) is TimedTestVerdict.Finished { verdict: TestVerdict.Pass { .. } }
+    assert eval_test_case_in(m, mut ix, 0, [7u64], Budget { max_steps: 4096 }, Option<u8>.None, .B64) is TestVerdict.Pass { .. }
 
     // Identity is governed solely by linker-stamped metadata, not the 8-field struct shape.
     assert tape_struct_def(m, tape_ty) == .Some(3)
@@ -519,7 +519,7 @@ test "Audit5 P1-1: eval_test_case_timed and eval_test_case_in seed cap.tape for 
         compiler.BirParam { name: "t", slot: 1, ty: tape_ty, convention: compiler.ParamConvention.Inout },
     ]).function
     let ix_ext = test_index(m_ext)
-    assert eval_test_case_in(m_ext, mut ix_ext, 0, [7u64], Budget { max_steps: 4096 }, Option<u8>.None) is TestVerdict.Pass { .. }
+    assert eval_test_case_in(m_ext, mut ix_ext, 0, [7u64], Budget { max_steps: 4096 }, Option<u8>.None, .B64) is TestVerdict.Pass { .. }
     // Verify StrictReplay drift write-back on reordered Option ([Some, None]) and Drift ([width, at]).
     let drift_ops: Vec<compiler.BirOp> = [
         interp_u(0, 256),
@@ -628,7 +628,7 @@ test "failed StrEq check on long strings reports the shared first-diff window in
     }
 }
 
-test "eval_verdict_deadline maps target_os_tag(Wasm32Unknown) to PtrWidth.B32" {
+test "test layout follows pointer width independently of the guest OS" {
     let wasm_os = compiler.target_os_tag(compiler.LlvmTarget.Wasm32Unknown)
     assert wasm_os == 3u8
     let ops: Vec<compiler.BirOp> = [
@@ -642,7 +642,8 @@ test "eval_verdict_deadline maps target_os_tag(Wasm32Unknown) to PtrWidth.B32" {
     let m = interp_module([interp_function(0, [interp_block(0, ops, interp_ret(4))], [0, 0, 1, 0, 4], [], [])])
     m.types.push(compiler.BirTypeNode.View { elem: 0 })
     m.types.push(compiler.BirTypeNode.Unit)
-    assert eval_test_fn(m, 0, [], Budget { max_steps: 64 }, Option<u8>.Some(wasm_os)) is TestVerdict.Pass { .. }
+    assert eval_test_fn(m, 0, [], Budget { max_steps: 64 }, Option<u8>.Some(wasm_os), .B32) is TestVerdict.Pass { .. }
+    assert eval_test_fn(m, 0, [], Budget { max_steps: 64 }, .Some(0), .B32) is TestVerdict.Pass { .. }
     assert eval_test_fn(m, 0, [], Budget { max_steps: 64 }, Option<u8>.Some(compiler.target_os_tag(compiler.LlvmTarget.X86_64Linux))) is TestVerdict.Fail { kind: compiler.BirTrapKind.AssertionFailed, .. }
     assert eval_test_fn(m, 0, [], Budget { max_steps: 64 }, Option<u8>.None) is TestVerdict.Fail { kind: compiler.BirTrapKind.AssertionFailed, .. }
 }

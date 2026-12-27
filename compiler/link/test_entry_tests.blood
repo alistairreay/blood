@@ -370,9 +370,9 @@ test "a supplied seed reaches a (seed: u64) test's parameter instead of the zero
     let out = link_test_batch([t], link_concrete_units(Option.None, [entry_seed_unit(t)?], [t], env)?, env, "aarch64-apple-darwin")?
     let m = compiler.decode_version(out.view_of(), compiler.WIRE_VERSION)?
     let ix = blood.eval.test_index(m.module)
-    let seeded = blood.eval.eval_test_case_in(m.module, mut ix, 0, [42u64], blood.eval.Budget { max_steps: 4096 }, Option<u8>.None)
+    let seeded = blood.eval.eval_test_case_in(m.module, mut ix, 0, [42u64], blood.eval.Budget { max_steps: 4096 }, Option<u8>.None, .B64)
     assert seeded is blood.eval.TestVerdict.Pass { .. }
-    let plain = blood.eval.eval_test_case_in(m.module, mut ix, 0, [], blood.eval.Budget { max_steps: 4096 }, Option<u8>.None)
+    let plain = blood.eval.eval_test_case_in(m.module, mut ix, 0, [], blood.eval.Budget { max_steps: 4096 }, Option<u8>.None, .B64)
     assert match plain { blood.eval.TestVerdict.Fail { kind, .. } => kind is compiler.BirTrapKind.AssertionFailed, _ => false }
 }
 

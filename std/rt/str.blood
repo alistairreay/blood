@@ -251,13 +251,6 @@ priv fn str_free_slow(data: u64, cap: u64) {
     else { buf_free_bytes(data, std.u64.wrapping_add(cap, BUF_GUARD_BYTES)) }
 }
 
-/// Little-endian `u32` at `p + off` from four byte loads, which LLVM folds into one 32-bit load.
-@inline(always)
-priv fn str_load_u32(p: u64, off: u64) -> u64 {
-    rt_load_u8(p, off).to_u64() | (rt_load_u8(p, off + 1u64).to_u64() << 8u64)
-        | (rt_load_u8(p, off + 2u64).to_u64() << 16u64) | (rt_load_u8(p, off + 3u64).to_u64() << 24u64)
-}
-
 /// Little-endian `u32` at `p + off` as four byte stores, which LLVM folds into one 32-bit store.
 @inline(always)
 priv fn str_store_u32(p: u64, off: u64, w: u64) {
@@ -274,7 +267,7 @@ priv fn str_store_u32(p: u64, off: u64, w: u64) {
 priv fn str_small_word(src: u64, at: u64, k: u64) -> u64 {
     if k >= 8u64 { rt_load_u64(src, at) }
     else if k == 0u64 { 0u64 }
-    else if k >= 4u64 { str_load_u32(src, at) | (str_load_u32(src, at + k - 4u64) << ((k - 4u64) << 3u64)) }
+    else if k >= 4u64 { rt_load_u32(src, at) | (rt_load_u32(src, at + k - 4u64) << ((k - 4u64) << 3u64)) }
     else if k == 3u64 { rt_load_u8(src, at).to_u64() | (rt_load_u8(src, at + 1u64).to_u64() << 8u64) | (rt_load_u8(src, at + 2u64).to_u64() << 16u64) }
     else if k == 2u64 { rt_load_u8(src, at).to_u64() | (rt_load_u8(src, at + 1u64).to_u64() << 8u64) }
     else { rt_load_u8(src, at).to_u64() }
@@ -312,7 +305,7 @@ pub fn str_equal(a: str, b: str) -> bool {
     else if n >= 8u64 && n <= 16u64 {
         ((rt_load_u64(p, 0u64) ^ rt_load_u64(q, 0u64)) | (rt_load_u64(p, n - 8u64) ^ rt_load_u64(q, n - 8u64))) == 0u64
     } else if n >= 4u64 && n < 8u64 {
-        ((str_load_u32(p, 0u64) ^ str_load_u32(q, 0u64)) | (str_load_u32(p, n - 4u64) ^ str_load_u32(q, n - 4u64))) == 0u64
+        ((rt_load_u32(p, 0u64) ^ rt_load_u32(q, 0u64)) | (rt_load_u32(p, n - 4u64) ^ rt_load_u32(q, n - 4u64))) == 0u64
     } else if n < 4u64 {
         let h: u64 = n >> 1u64;
         ((rt_load_u8(p, 0u64) ^ rt_load_u8(q, 0u64)) | (rt_load_u8(p, h) ^ rt_load_u8(q, h)) | (rt_load_u8(p, n - 1u64) ^ rt_load_u8(q, n - 1u64))) == 0u8
@@ -446,8 +439,8 @@ priv fn str_copy_to(dst: u64, src: u64, n: u64) {
         rt_store_u64(dst, 0u64, rt_load_u64(src, 0u64));
         rt_store_u64(dst, n - 8u64, rt_load_u64(src, n - 8u64))
     } else if n >= 4u64 {
-        str_store_u32(dst, 0u64, str_load_u32(src, 0u64));
-        str_store_u32(dst, n - 4u64, str_load_u32(src, n - 4u64))
+        str_store_u32(dst, 0u64, rt_load_u32(src, 0u64));
+        str_store_u32(dst, n - 4u64, rt_load_u32(src, n - 4u64))
     } else {
         loop (i: u64 = 0u64) {
             if i >= n { break }

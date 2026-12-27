@@ -870,6 +870,7 @@ priv fn posix_ucontext_sigmask_layout(is_linux: bool, arch: std.os.CpuArch) -> (
         match arch {
             std.os.CpuArch.X86_64 => (296u64, 128u64),
             std.os.CpuArch.Aarch64 => (40u64, 128u64),
+            .Armv7 => (104, 128),
         }
     }
 }
@@ -930,7 +931,7 @@ priv fn posix_abi_probe_source() -> str {
         std.os.sys_abi_tests.row(mut s, "SEEK_DATA", LINUX_SEEK_DATA.to_i64())
         std.os.sys_abi_tests.row(mut s, "SEEK_HOLE", LINUX_SEEK_HOLE.to_i64())
         std.os.sys_abi_tests.row(mut s, "ENXIO", LINUX_ENXIO.to_i64())
-        let accept4_nr: i64 = match std.os.host_cpu() { std.os.CpuArch.Aarch64 => 242, std.os.CpuArch.X86_64 => 288 }
+        let accept4_nr: i64 = match std.os.host_cpu() { std.os.CpuArch.Aarch64 => 242, std.os.CpuArch.X86_64 => 288, .Armv7 => 366 }
         std.os.sys_abi_tests.row(mut s, "SYS_accept4", accept4_nr); std.os.sys_abi_tests.row(mut s, "MSG_NOSIGNAL", std.os.MSG_NOSIGNAL.to_i64()); std.os.sys_abi_tests.row(mut s, "MSG_MORE", std.os.MSG_MORE.to_i64())
         s.push("#ifdef SYS_pidfd_open\n")
         s.push("_Static_assert(SYS_pidfd_open == ${LINUX_SYS_PIDFD_OPEN}, ")
@@ -1300,6 +1301,8 @@ test "Android Bionic addrinfo puts ai_canonname before ai_addr under the Linux O
 }
 
 test "o_nofollow_for and o_directory_for match Darwin, Linux x86_64 and Linux aarch64 headers" {
+    assert std.os.o_nofollow_for(true, .Armv7) == 32768
+    assert std.os.o_directory_for(true, .Armv7) == 16384
     assert std.os.o_nofollow_for(false, std.os.CpuArch.Aarch64) == 256
     assert std.os.o_nofollow_for(false, std.os.CpuArch.X86_64) == 256
     assert std.os.o_nofollow_for(true, std.os.CpuArch.X86_64) == 131072

@@ -52,19 +52,16 @@ priv fn eval_test_copy_cap(m: compiler.BirModule, entry: u32, budget: Budget) ->
     if decl < budget.max_copies { decl } else { budget.max_copies }
 }
 
-priv fn eval_verdict_indexed(m: compiler.BirModule, index: Vec<Option<u32>>, entry: u32, args: Vec<Val>, budget: Budget, target_os: Option<u8>, mut bc: ByteCode, mut cap: TraceCapture) -> TestVerdict {
+priv fn eval_verdict_indexed(m: compiler.BirModule, index: Vec<Option<u32>>, entry: u32, args: Vec<Val>, budget: Budget, target_os: Option<u8>, ptr_width: compiler.PtrWidth, mut bc: ByteCode, mut cap: TraceCapture) -> TestVerdict {
     let deadline = NoDeadline {}
     let cov = EdgeCoverage {}
-    eval_verdict_deadline(m, index, entry, args, budget, target_os, mut bc, mut cap, mut cov, mut deadline, .None)
+    eval_verdict_deadline(m, index, entry, args, budget, target_os, ptr_width, mut bc, mut cap, mut cov, mut deadline, .None)
 }
 
-priv fn eval_verdict_deadline<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<u32>>, entry: u32, args: Vec<Val>, budget: Budget, target_os: Option<u8>, mut bc: ByteCode, mut cap: TraceCapture, mut cov: EdgeCoverage, mut deadline: C, fiber_seed: Option<u64>) -> TestVerdict {
+priv fn eval_verdict_deadline<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<u32>>, entry: u32, args: Vec<Val>, budget: Budget, target_os: Option<u8>, ptr_width: compiler.PtrWidth, mut bc: ByteCode, mut cap: TraceCapture, mut cov: EdgeCoverage, mut deadline: C, fiber_seed: Option<u64>) -> TestVerdict {
     let h = heap_new()
     let run_budget = Budget { max_copies: eval_test_copy_cap(m, entry, budget), ..budget }
     heap_copies_bound(mut h, run_budget)
-    // `TargetProfile.os_tag` assigns the Wasm32 tag strictly to 32-bit WebAssembly (`Wasm32Unknown` / `Wasm32Wasi`).
-    let wasm_os = compiler.target_os_tag(.Wasm32Unknown)
-    let ptr_width = if target_os is .Some(tag) && tag == wasm_os { compiler.PtrWidth.B32 } else { compiler.PtrWidth.B64 }
     let clk = EvalClock { rt: RtCells { program: true }, ptr_width, ..eval_clock(m, run_budget, target_os, Reach {}) }
     try {
         let ans = eval_run_loop(m, index, entry, args, mut h, meta_hosts_empty(), mut cap, mut bc, mut clk, mut cov, mut deadline, fiber_seed ?? FIBER_SEED)?
@@ -123,17 +120,17 @@ priv fn eval_default_case_tape(m: compiler.BirModule, callees: Vec<Option<u32>>,
 }
 
 /// Run test case `idx` over `ix`, the index already built for `m`, whose `ByteCode` keeps what this case lowers.
-pub fn eval_test_case_in(m: compiler.BirModule, mut ix: TestIndex, idx: u64, words: Vec<u64>, budget: Budget, target_os: Option<u8>) -> TestVerdict {
+pub fn eval_test_case_in(m: compiler.BirModule, mut ix: TestIndex, idx: u64, words: Vec<u64>, budget: Budget, target_os: Option<u8>, ptr_width: compiler.PtrWidth) -> TestVerdict {
     let entry = ix.entry ?? return .Gap("test module has no dispatch entry")
     let cap = TraceCapture { tape: eval_default_case_tape(m, ix.callees, entry, idx, words) }
-    eval_test_case_taped(m, mut ix, idx, words, budget, target_os, mut cap)
+    eval_test_case_taped(m, mut ix, idx, words, budget, target_os, ptr_width, mut cap)
 }
 
 /// `eval_test_case_in` whose body draws every `std.Tape.pick` from `cap.tape` when it holds a witness.
-priv fn eval_test_case_taped(m: compiler.BirModule, mut ix: TestIndex, idx: u64, words: Vec<u64>, budget: Budget, target_os: Option<u8>, mut cap: TraceCapture) -> TestVerdict {
+priv fn eval_test_case_taped(m: compiler.BirModule, mut ix: TestIndex, idx: u64, words: Vec<u64>, budget: Budget, target_os: Option<u8>, ptr_width: compiler.PtrWidth, mut cap: TraceCapture) -> TestVerdict {
     let entry = ix.entry ?? return .Gap("test module has no dispatch entry")
     let args = try { eval_dispatch_args_of(m, entry, idx, words)? } catch { Gap { what } => return .Gap(what) }
-    eval_verdict_indexed(m, ix.callees, entry, args, budget, target_os, mut ix.bc, mut cap)
+    eval_verdict_indexed(m, ix.callees, entry, args, budget, target_os, ptr_width, mut ix.bc, mut cap)
 }
 
 /// Only this test policy reads wall time; `NoDeadline` keeps derives and constants pure.
@@ -175,7 +172,7 @@ pub enum TimedTestVerdict { Finished { verdict: TestVerdict }, Timeout }
 @derive(Copy)
 priv enum DispatchMode { Standard, Seeded { fiber_seed: u64 } }
 
-priv fn eval_timed_dispatch(m: compiler.BirModule, mut ix: TestIndex, idx: u64, words: Vec<u64>, budget: Budget, target_os: Option<u8>, mut cap: TraceCapture, mut cov: EdgeCoverage, limit_ms: u64, mode: DispatchMode, move missing_msg: str) -> TimedTestVerdict {
+priv fn eval_timed_dispatch(m: compiler.BirModule, mut ix: TestIndex, idx: u64, words: Vec<u64>, budget: Budget, target_os: Option<u8>, ptr_width: compiler.PtrWidth, mut cap: TraceCapture, mut cov: EdgeCoverage, limit_ms: u64, mode: DispatchMode, move missing_msg: str) -> TimedTestVerdict {
     let (pure_clock, fiber_seed, default_tape): (bool, Option<u64>, bool) = match mode {
         .Standard => (false, .None, true)
         .Seeded(fiber_seed) => (true, .Some(fiber_seed), false)
@@ -185,28 +182,28 @@ priv fn eval_timed_dispatch(m: compiler.BirModule, mut ix: TestIndex, idx: u64, 
     let entry = ix.entry ?? return .Finished(.Gap(missing_msg))
     let args = try { eval_dispatch_args_of(m, entry, idx, words)? } catch { Gap { what } => return .Finished(.Gap(what)) }
     if default_tape { cap.tape = eval_default_case_tape(m, ix.callees, entry, idx, words) }
-    let verdict = eval_verdict_deadline(m, ix.callees, entry, args, budget, target_os, mut ix.bc, mut cap, mut cov, mut deadline, fiber_seed)
+    let verdict = eval_verdict_deadline(m, ix.callees, entry, args, budget, target_os, ptr_width, mut ix.bc, mut cap, mut cov, mut deadline, fiber_seed)
     if deadline.tripped { .Timeout } else { .Finished(verdict) }
 }
 
 /// A fresh deadline per dispatch; zero is unbounded, matching the native test runner.
-pub fn eval_test_case_timed(m: compiler.BirModule, mut ix: TestIndex, idx: u64, words: Vec<u64>, budget: Budget, target_os: Option<u8>, limit_ms: u64) -> TimedTestVerdict {
+pub fn eval_test_case_timed(m: compiler.BirModule, mut ix: TestIndex, idx: u64, words: Vec<u64>, budget: Budget, target_os: Option<u8>, ptr_width: compiler.PtrWidth, limit_ms: u64) -> TimedTestVerdict {
     let cap = TraceCapture {}
     let cov = EdgeCoverage {}
-    eval_timed_dispatch(m, mut ix, idx, words, budget, target_os, mut cap, mut cov, limit_ms, .Standard, "test module has no dispatch entry")
+    eval_timed_dispatch(m, mut ix, idx, words, budget, target_os, ptr_width, mut cap, mut cov, limit_ms, .Standard, "test module has no dispatch entry")
 }
 
 /// Runs a seeded replay under a test's wall-clock deadline: the seeded run `blood sim` replays, with
 /// `TimedTestVerdict.Timeout` for a seed that spends its whole limit, so `blood test`'s ring runs
 /// every seed exactly as its `bt1_` token does and never hangs on a runaway one.
-pub fn eval_test_case_sim_timed(m: compiler.BirModule, mut ix: TestIndex, idx: u64, words: Vec<u64>, fiber_seed: u64, budget: Budget, target_os: Option<u8>, mut cap: TraceCapture, limit_ms: u64) -> TimedTestVerdict {
+pub fn eval_test_case_sim_timed(m: compiler.BirModule, mut ix: TestIndex, idx: u64, words: Vec<u64>, fiber_seed: u64, budget: Budget, target_os: Option<u8>, ptr_width: compiler.PtrWidth, mut cap: TraceCapture, limit_ms: u64) -> TimedTestVerdict {
     let cov = EdgeCoverage {}
-    eval_timed_dispatch(m, mut ix, idx, words, budget, target_os, mut cap, mut cov, limit_ms, .Seeded(fiber_seed), "test module has no dispatch entry")
+    eval_timed_dispatch(m, mut ix, idx, words, budget, target_os, ptr_width, mut cap, mut cov, limit_ms, .Seeded(fiber_seed), "test module has no dispatch entry")
 }
 
 /// A seeded case under the same deadline policy as `eval_test_case_sim_timed`, but updating the
 /// shared `mut cov` edge coverage tracker. One evaluator entry: no warm-up dispatch, no
 /// second trace run, and the deadline tripped bit decides timeout exactly once.
-pub fn eval_selected_case(m: compiler.BirModule, mut ix: TestIndex, words: Vec<u64>, seed: u64, budget: Budget, target: Option<u8>, mut cap: TraceCapture, mut cov: EdgeCoverage, ms: u64) -> TimedTestVerdict {
-    eval_timed_dispatch(m, mut ix, 0, words, budget, target, mut cap, mut cov, ms, .Seeded(seed), "missing test dispatcher")
+pub fn eval_selected_case(m: compiler.BirModule, mut ix: TestIndex, words: Vec<u64>, seed: u64, budget: Budget, target: Option<u8>, ptr_width: compiler.PtrWidth, mut cap: TraceCapture, mut cov: EdgeCoverage, ms: u64) -> TimedTestVerdict {
+    eval_timed_dispatch(m, mut ix, 0, words, budget, target, ptr_width, mut cap, mut cov, ms, .Seeded(seed), "missing test dispatcher")
 }

@@ -62,12 +62,29 @@ priv const CLOCK_PROCESS_CPUTIME_DARWIN: i32 = 12
 priv const CLOCK_THREAD_CPUTIME_LINUX: i32 = 3
 priv const CLOCK_THREAD_CPUTIME_DARWIN: i32 = 16
 
+/// Linux ILP32 with 32-bit time_t returns two signed 32-bit fields.
+@inline(always)
+@overflow(wrap)
+priv fn rt_decode_timespec(mut ts: std.os.Timespec) {
+    if std.os.linux() && rt_ptr_bytes() == 4 {
+        ts.nsec = ts.sec >> 32
+        ts.sec = ts.sec.to_i32().to_i64()
+    }
+}
+
+@inline
+priv fn rt_clock_gettime(clock: i32, mut ts: std.os.Timespec) -> i32 needs { std.rt.RtSys } {
+    let rc = std.rt.RtSys.clock_gettime(clock, mut ts)
+    if rc == 0 { rt_decode_timespec(mut ts) }
+    rc
+}
+
 /// Reads a POSIX CPU-time `clock` via `clock_gettime`, saturating at `u64.MAX` and returning
 /// `.None` when the call fails or yields a negative `Timespec`.
 @overflow(trap)
 priv fn rt_cputime_ns(clock: i32) -> Option<u64> {
     let ts = std.os.Timespec { sec: 0, nsec: 0 }
-    let rc = provide { std.rt.RtSys } { std.rt.RtSys.clock_gettime(clock, mut ts) }
+    let rc = provide { std.rt.RtSys } { rt_clock_gettime(clock, mut ts) }
     if rc != 0 || ts.sec < 0 || ts.nsec < 0 { return .None }
     let sec = ts.sec.to_u64()
     if sec > std.u64.MAX / 1_000_000_000 { return .Some(std.u64.MAX) }
@@ -142,7 +159,7 @@ priv fn rt_clock_ns(clock: i32) -> i64 {
     if std.os.target_os() == 3u8 { return 0i64 }
     provide { std.rt.RtSys } {
         let ts: std.os.Timespec = std.os.Timespec { sec: 0, nsec: 0 }
-        let rc: i32 = std.rt.RtSys.clock_gettime(clock, mut ts)
+        let rc: i32 = rt_clock_gettime(clock, mut ts)
         if rc != 0 {
             0
         } else {

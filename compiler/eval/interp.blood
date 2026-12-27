@@ -2280,11 +2280,11 @@ priv fn eval_inst_cell_store(m: compiler.BirModule, mut bc: ByteCode, bb: u64, i
 }
 
 pub fn interp_guest_os(triple: str) -> Option<u8> {
-    match compiler.target_from_triple(triple) { Option.Some(value) => Option.Some(compiler.target_os_tag(value)), Option.None => Option.None }
+    match compiler.target_from_name_or_triple(triple) { Option.Some(value) => Option.Some(compiler.target_os_tag(value.target)), Option.None => Option.None }
 }
 
 pub fn interp_guest_ptr_width(triple: str) -> compiler.PtrWidth {
-    match compiler.target_from_triple(triple) { Option.Some(value) => compiler.target_ptr_width(value), Option.None => compiler.PtrWidth.B64 }
+    match compiler.target_from_name_or_triple(triple) { Option.Some(value) => compiler.target_ptr_width(value.target), Option.None => compiler.PtrWidth.B64 }
 }
 
 pub fn eval_run(m: compiler.BirModule, entry: u32, args: Vec<Val>, mut h: Heap, move how: EvalRun) -> EvalAnswer fails { Trap, Gap } {

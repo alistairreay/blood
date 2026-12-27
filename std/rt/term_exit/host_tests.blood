@@ -83,6 +83,20 @@ test "term_host fd encoding, winsize unpacking, timeout rounding, and generation
     assert th_next_gen(0xFFFF_FFFF_FFFF_FFFFu64) == 1u64
 }
 
+test "ARMv7 sigaction packs the mask at byte four and preserves all 128 bytes" {
+    let mask: [u64; 16] = [0; 16]
+    for i in 0u64..16u64 { mask[i] = ((i + 1u64) << 32) | (i + 32u64) }
+    let flags = (0x8800_0004u32).to_i32()
+    let act = std.os.LinuxSigaction { handler: 0xf000_0100, mask, flags, pad: 0, restorer: 0xe000_0200 }
+    let raw = armv7_sigaction_pack(act)
+    assert raw.handler == 0x0000_0020_f000_0100
+    assert raw.mask[15] == 0x8800_0004_0000_0010
+    assert raw.flags.to_u32() == 0xe000_0200u32
+    let decoded = armv7_sigaction_unpack(raw)
+    assert decoded.handler == act.handler && decoded.flags == flags && decoded.restorer == act.restorer
+    for i in 0u64..16u64 { assert decoded.mask[i] == mask[i] }
+}
+
 test "Bionic sigaction words carry every field and decode past stale padding" {
     let mask: [u64; 16] = [0; 16]
     mask[0] = 0x8000_0000_0000_0800

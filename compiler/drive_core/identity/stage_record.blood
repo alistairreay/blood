@@ -187,7 +187,7 @@ priv fn extract_stage_code_hashes(bytes: [u8]) -> Option<StageCodeHashes> {
 
 /// The runtime supplies a weak null accessor; compiler images link a strong one.
 pub extern service StageIdsImage {
-    fn ptr() -> u64 = "__b2_stage_ids_ptr";
+    fn ptr() -> Option<std.ffi.Ptr<u8>> = "__b2_stage_ids_ptr";
 }
 
 /// The executing binary's own stage-id record, read in place in O(1): `None` for a binary that
@@ -195,7 +195,8 @@ pub extern service StageIdsImage {
 /// The magic is read and matched before any digest: a record of another format version (one the
 /// previous seed linked) may be shorter than `STAGE_RECORD_LEN`, so nothing past its magic is read.
 pub fn embedded_stage_code_hashes() -> Option<StageCodeHashes> {
-    let at: u64 = provide { StageIdsImage } { StageIdsImage.ptr() }
+    let .Some(p) = provide { StageIdsImage } { StageIdsImage.ptr() } else { return Option<StageCodeHashes>.None }
+    let at: u64 = p.raw()
     if at == 0 { return Option<StageCodeHashes>.None }
     let rec: Vec<u8> = Vec.with_capacity_u8(STAGE_RECORD_LEN)
     for i in 0..STAGE_RECORD_LEN {

@@ -17,6 +17,7 @@ priv fn run_cmd(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process } fail
 
 priv fn win_host_target_flag_for(cpu: std.os.CpuArch) -> str {
     match cpu {
+        .Armv7 => "",
         std.os.CpuArch.Aarch64 => "--target=aarch64-pc-windows-msvc",
         std.os.CpuArch.X86_64 => "--target=x86_64-pc-windows-msvc",
     }

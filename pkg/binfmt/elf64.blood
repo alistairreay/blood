@@ -7,6 +7,8 @@ namespace binfmt
 
 /// `\x7fELF`.
 pub const ELF_MAGIC: u32 = 0x464C457F
+/// `ELFCLASS32`.
+pub const ELF_CLASS32: u8 = 1
 /// `ELFCLASS64`.
 pub const ELF_CLASS64: u8 = 2
 /// `ELFDATA2LSB`.
@@ -21,6 +23,8 @@ pub const ET_EXEC: u16 = 2
 /// `ET_DYN`: a position-independent executable or shared object.
 pub const ET_DYN: u16 = 3
 
+/// `EM_ARM`.
+pub const EM_ARM: u16 = 40u16
 /// `EM_X86_64`.
 pub const EM_X86_64: u16 = 62
 /// `EM_AARCH64`.
@@ -81,7 +85,7 @@ pub const X86_ISA_1_V3: u32 = 1 << 2
 /// `GNU_PROPERTY_X86_ISA_1_V4` (x86-64-v4: AVX-512).
 pub const X86_ISA_1_V4: u32 = 1 << 3
 
-/// The 64-byte `Elf64_Ehdr`.
+/// Little-endian ELF header, widening ELF32 addresses and offsets to u64.
 @derive(Copy)
 pub struct Ehdr {
     pub e_type: u16
@@ -99,7 +103,7 @@ pub struct Ehdr {
     pub e_shstrndx: u64
 }
 
-/// The 56-byte `Elf64_Phdr`.
+/// Program header with widened addresses and sizes.
 @derive(Copy)
 pub struct Phdr {
     pub p_type: u32
@@ -112,7 +116,7 @@ pub struct Phdr {
     pub p_align: u64
 }
 
-/// The 64-byte `Elf64_Shdr`.
+/// Section header with widened addresses and sizes.
 @derive(Copy)
 pub struct Shdr {
     pub sh_name: u32
@@ -127,7 +131,7 @@ pub struct Shdr {
     pub sh_entsize: u64
 }
 
-/// One decoded ELF64 image: its header plus owned program and section header tables.
+/// ELF header tables normalized to 64-bit fields. Dynamic tables require ELF64.
 pub struct Elf64File {
     pub ehdr: Ehdr
     pub phdrs: Vec<Phdr>
@@ -179,10 +183,34 @@ pub struct ArArchive {
 /// `e_phnum == SHN_XINDEX` and `e_shstrndx == SHN_XINDEX` extended forms. Answers `None` for a
 /// non-ELF64-LE image or any table that does not fit its own buffer.
 pub fn parse_elf64(bytes: [u8]) -> Option<Elf64File> {
-    if bytes.len < 64 { return .None }
-    if std.bytes.load_u32_le(bytes, 0u64) != ELF_MAGIC { return .None }
-    if bytes[4] != ELF_CLASS64 || bytes[5] != ELF_DATA_2LSB || bytes[6] != ELF_VERSION_CURRENT { return .None }
-    let ehdr: Ehdr = Ehdr {
+    if bytes.len < 64 || bytes[4] != ELF_CLASS64 { return .None }
+    parse_elf_headers(bytes)
+}
+
+/// Decode the fixed header only. Streaming readers validate the tables against the full file length.
+pub fn read_elf_header(bytes: [u8]) -> Option<Ehdr> {
+    if bytes.len < 52 || std.bytes.load_u32_le(bytes, 0u64) != ELF_MAGIC { return .None }
+    if bytes[5] != ELF_DATA_2LSB || bytes[6] != ELF_VERSION_CURRENT { return .None }
+    if bytes[4] == ELF_CLASS32 {
+        if std.bytes.load_u16_le(bytes, 40u64) != 52u16 { return .None }
+        return .Some(Ehdr {
+            e_type: std.bytes.load_u16_le(bytes, 16u64),
+            e_machine: std.bytes.load_u16_le(bytes, 18u64),
+            e_version: std.bytes.load_u32_le(bytes, 20u64),
+            e_entry: std.bytes.load_u32_le(bytes, 24u64).to_u64(),
+            e_phoff: std.bytes.load_u32_le(bytes, 28u64).to_u64(),
+            e_shoff: std.bytes.load_u32_le(bytes, 32u64).to_u64(),
+            e_flags: std.bytes.load_u32_le(bytes, 36u64),
+            e_ehsize: std.bytes.load_u16_le(bytes, 40u64),
+            e_phentsize: std.bytes.load_u16_le(bytes, 42u64),
+            e_phnum: std.bytes.load_u16_le(bytes, 44u64),
+            e_shentsize: std.bytes.load_u16_le(bytes, 46u64),
+            e_shnum: std.bytes.load_u16_le(bytes, 48u64).to_u64(),
+            e_shstrndx: std.bytes.load_u16_le(bytes, 50u64).to_u64(),
+        })
+    }
+    if bytes.len < 64 || bytes[4] != ELF_CLASS64 { return .None }
+    .Some(Ehdr {
         e_type: std.bytes.load_u16_le(bytes, 16u64),
         e_machine: std.bytes.load_u16_le(bytes, 18u64),
         e_version: std.bytes.load_u32_le(bytes, 20u64),
@@ -196,31 +224,43 @@ pub fn parse_elf64(bytes: [u8]) -> Option<Elf64File> {
         e_shentsize: std.bytes.load_u16_le(bytes, 58u64),
         e_shnum: std.bytes.load_u16_le(bytes, 60u64).to_u64(),
         e_shstrndx: std.bytes.load_u16_le(bytes, 62u64).to_u64(),
-    }
+    })
+}
+
+/// Size of the defined prefix of a section header, excluding any trailing padding.
+pub fn elf_shdr_bytes(elf32: bool) -> u64 { if elf32 { 40 } else { 64 } }
+
+/// Size of the defined prefix of a program header.
+pub fn elf_phdr_bytes(elf32: bool) -> u64 { if elf32 { 32 } else { 56 } }
+
+/// Decode ELF32 or ELF64 header tables for object and section inspection.
+pub fn parse_elf_headers(bytes: [u8]) -> Option<Elf64File> {
+    let ehdr = read_elf_header(bytes)?
+    let elf32 = bytes[4] == ELF_CLASS32
     if ehdr.e_shnum > 0 && ehdr.e_shoff == 0 { return .None }
     if ehdr.e_phnum > 0 && ehdr.e_phoff == 0 { return .None }
     let shdrs: Vec<Shdr> = []
     if ehdr.e_shoff != 0 {
         let size: u64 = ehdr.e_shentsize.to_u64()
-        if size < 64 || ehdr.e_shoff > bytes.len || size > bytes.len - ehdr.e_shoff { return .None }
+        if size < elf_shdr_bytes(elf32) || ehdr.e_shoff > bytes.len || size > bytes.len - ehdr.e_shoff { return .None }
         let room: u64 = (bytes.len - ehdr.e_shoff) / size
         let count: u64 = if ehdr.e_shnum == 0u64 { 1u64 } else { ehdr.e_shnum }
         if count > room { return .None }
         if ehdr.e_shnum == 0u64 {
-            let s0: Shdr = read_shdr_at(bytes, ehdr.e_shoff)
+            let s0: Shdr = read_shdr_at(bytes, ehdr.e_shoff, elf32)
             let real: u64 = s0.sh_size
             if real == 0u64 || real > room { return .None }
             shdrs = Vec.with_capacity<Shdr>(real)
             shdrs.push(s0)
             let at: u64 = ehdr.e_shoff + size
             let i: u64 = 1u64
-            while i < real { shdrs.push(read_shdr_at(bytes, at)); at += size; i += 1u64 }
+            while i < real { shdrs.push(read_shdr_at(bytes, at, elf32)); at += size; i += 1u64 }
             ehdr.e_shnum = real
         } else {
             shdrs = Vec.with_capacity<Shdr>(count)
             let at: u64 = ehdr.e_shoff
             let i: u64 = 0u64
-            while i < count { shdrs.push(read_shdr_at(bytes, at)); at += size; i += 1u64 }
+            while i < count { shdrs.push(read_shdr_at(bytes, at, elf32)); at += size; i += 1u64 }
         }
         // `SHN_XINDEX` names the real string-table index through section 0's `sh_link`. It is not
         // an `e_shnum` escape: that form is `e_shnum == 0`, read above, and section 0's
@@ -230,7 +270,7 @@ pub fn parse_elf64(bytes: [u8]) -> Option<Elf64File> {
     let phdrs: Vec<Phdr> = []
     if ehdr.e_phoff != 0 {
         let size: u64 = ehdr.e_phentsize.to_u64()
-        if size < 56 { return .None }
+        if size < elf_phdr_bytes(elf32) { return .None }
         let count: u64 = ehdr.e_phnum.to_u64()
         if ehdr.e_phnum == SHN_XINDEX {
             if shdrs.len() == 0 { return .None }
@@ -241,12 +281,26 @@ pub fn parse_elf64(bytes: [u8]) -> Option<Elf64File> {
         phdrs = Vec.with_capacity<Phdr>(count)
         let at: u64 = ehdr.e_phoff
         let i: u64 = 0u64
-        while i < count { phdrs.push(read_phdr_at(bytes, at)); at += size; i += 1u64 }
+        while i < count { phdrs.push(read_phdr_at(bytes, at, elf32)); at += size; i += 1u64 }
     }
     .Some(Elf64File { ehdr: ehdr, phdrs: phdrs, shdrs: shdrs })
 }
 
-@inline priv fn read_shdr_at(bytes: [u8], at: u64) -> Shdr {
+@inline priv fn read_shdr_at(bytes: [u8], at: u64, elf32: bool) -> Shdr {
+    if elf32 {
+        return Shdr {
+            sh_name: std.bytes.load_u32_le(bytes, at),
+            sh_type: std.bytes.load_u32_le(bytes, at + 4u64),
+            sh_flags: std.bytes.load_u32_le(bytes, at + 8u64).to_u64(),
+            sh_addr: std.bytes.load_u32_le(bytes, at + 12u64).to_u64(),
+            sh_offset: std.bytes.load_u32_le(bytes, at + 16u64).to_u64(),
+            sh_size: std.bytes.load_u32_le(bytes, at + 20u64).to_u64(),
+            sh_link: std.bytes.load_u32_le(bytes, at + 24u64),
+            sh_info: std.bytes.load_u32_le(bytes, at + 28u64),
+            sh_addralign: std.bytes.load_u32_le(bytes, at + 32u64).to_u64(),
+            sh_entsize: std.bytes.load_u32_le(bytes, at + 36u64).to_u64(),
+        }
+    }
     Shdr {
         sh_name: std.bytes.load_u32_le(bytes, at),
         sh_type: std.bytes.load_u32_le(bytes, at + 4u64),
@@ -261,13 +315,25 @@ pub fn parse_elf64(bytes: [u8]) -> Option<Elf64File> {
     }
 }
 
-/// Reads one `Elf64_Shdr` at `at`.
-pub fn read_shdr(bytes: [u8], at: u64) -> Option<Shdr> {
-    if at > bytes.len || bytes.len - at < 64u64 { return .None }
-    .Some(read_shdr_at(bytes, at))
+/// Reads a section header of the selected class at `at`.
+pub fn read_shdr(bytes: [u8], at: u64, elf32: bool) -> Option<Shdr> {
+    if at > bytes.len || bytes.len - at < elf_shdr_bytes(elf32) { return .None }
+    .Some(read_shdr_at(bytes, at, elf32))
 }
 
-@inline priv fn read_phdr_at(bytes: [u8], at: u64) -> Phdr {
+@inline priv fn read_phdr_at(bytes: [u8], at: u64, elf32: bool) -> Phdr {
+    if elf32 {
+        return Phdr {
+            p_type: std.bytes.load_u32_le(bytes, at),
+            p_flags: std.bytes.load_u32_le(bytes, at + 24u64),
+            p_offset: std.bytes.load_u32_le(bytes, at + 4u64).to_u64(),
+            p_vaddr: std.bytes.load_u32_le(bytes, at + 8u64).to_u64(),
+            p_paddr: std.bytes.load_u32_le(bytes, at + 12u64).to_u64(),
+            p_filesz: std.bytes.load_u32_le(bytes, at + 16u64).to_u64(),
+            p_memsz: std.bytes.load_u32_le(bytes, at + 20u64).to_u64(),
+            p_align: std.bytes.load_u32_le(bytes, at + 28u64).to_u64(),
+        }
+    }
     Phdr {
         p_type: std.bytes.load_u32_le(bytes, at),
         p_flags: std.bytes.load_u32_le(bytes, at + 4u64),
@@ -283,7 +349,7 @@ pub fn read_shdr(bytes: [u8], at: u64) -> Option<Shdr> {
 /// Reads one `Elf64_Phdr` at `at`.
 pub fn read_phdr(bytes: [u8], at: u64) -> Option<Phdr> {
     if at > bytes.len || bytes.len - at < 56u64 { return .None }
-    .Some(read_phdr_at(bytes, at))
+    .Some(read_phdr_at(bytes, at, false))
 }
 
 /// The name of section `index`, or `None` when its string table or name is out of bounds,

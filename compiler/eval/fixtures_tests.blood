@@ -9,7 +9,7 @@ priv fn eval_test_case_cov(m: compiler.BirModule, mut ix: TestIndex, idx: u64, w
     let args = try { eval_dispatch_args_of(m, entry, idx, words)? } catch { Gap { what } => return TestVerdict.Gap { what } }
     let deadline = NoDeadline {}
     eval_verdict_deadline(
-        m, ix.callees, entry, args, budget, target_os, mut ix.bc, mut cap, mut cov, mut deadline,
+        m, ix.callees, entry, args, budget, target_os, .B64, mut ix.bc, mut cap, mut cov, mut deadline,
         .Some(fiber_seed), .ReportDispatch,
     )
 }

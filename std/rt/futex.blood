@@ -85,9 +85,10 @@ pub enum WaitAction {
 @derive(Copy)
 pub struct WaitBudget { priv rem: u64, priv last_now: u64, priv stalled_retries: u32 }
 
-/// Linux `SYS_futex` syscall number (`202` on `x86_64`, `98` on `aarch64`).
+/// Linux `SYS_futex` syscall number (`202` on `x86_64`, `98` on `aarch64`, `240` on `armv7`).
 pub fn linux_futex_nr(arch: std.os.CpuArch) -> i64 {
     match arch {
+        .Armv7 => 240,
         std.os.CpuArch.Aarch64 => 98i64,
         std.os.CpuArch.X86_64 => 202i64,
     }
@@ -102,10 +103,12 @@ pub fn linux_futex_nr_opt(arch: Option<std.os.CpuArch>) -> Option<i64> {
     }
 }
 
-/// Maps a cached `std.rt.host_cpu_word()` (`1` = `x86_64`, `2` = `aarch64`) to Linux `SYS_futex`.
+/// Maps a cached `std.rt.host_cpu_word()` (`1` = `x86_64`, `2` = `aarch64`, `3` = `armv7`) to Linux `SYS_futex`.
 /// Any other value (including `0` uncached) returns `None`.
 pub fn linux_futex_nr_from_word(word: u64) -> Option<i64> {
-    if word == 2u64 {
+    if word == 3 {
+        .Some(linux_futex_nr(.Armv7))
+    } else if word == 2u64 {
         Option<i64>.Some(98i64)
     } else if word == 1u64 {
         Option<i64>.Some(202i64)
@@ -359,6 +362,15 @@ pub fn add_sat_u64(a: u64, b: u64) -> u64 {
     if b > 0xFFFF_FFFF_FFFF_FFFFu64 - a { 0xFFFF_FFFF_FFFF_FFFFu64 } else { a + b }
 }
 
+/// Encode a bounded relative timeout for the target libc and kernel.
+priv fn wait_timespec(sec: i64, nsec: i64) -> std.os.Timespec {
+    if std.os.linux() && rt_ptr_bytes() == 4 {
+        std.os.Timespec { sec: sec | (nsec << 32), nsec: 0 }
+    } else {
+        std.os.Timespec { sec, nsec }
+    }
+}
+
 /// Sleeps for at most `WAIT_FALLBACK_MAX_NS` (`10 ms`) without busy-spinning when a native timed
 /// wait is absent or fails persistently.
 @overflow(trap)
@@ -369,7 +381,7 @@ priv fn fallback_sleep_ns(ns: u64) {
         let ms: u32 = win_wait_chunk_ms(clamped);
         provide { WinKernelSys } { WinKernelSys.sleep_ms(ms) }
     } else if std.os.target_os() != 3u8 {
-        let req: std.os.Timespec = std.os.Timespec { sec: 0i64, nsec: clamped.to_i64() };
+        let req = wait_timespec(0, clamped.to_i64());
         let rem: std.os.Timespec = std.os.Timespec { sec: 0i64, nsec: 0i64 };
         let rc: i32 = provide { WaitSys } { WaitSys.nanosleep(mut req, mut rem) };
         if rc == -1i32 && rt_posix_errno(0i32) != std.os.EINTR {
@@ -401,7 +413,7 @@ priv fn native_wait_once(addr: u64, expected: u32, chunk_ns: u64) -> WaitOutcome
         };
         let sec: i64 = (chunk_ns / 1_000_000_000u64).to_i64();
         let nsec: i64 = (chunk_ns % 1_000_000_000u64).to_i64();
-        let ts: std.os.Timespec = std.os.Timespec { sec, nsec };
+        let ts = wait_timespec(sec, nsec);
         let rc: i64 = provide { WaitSys } {
             WaitSys.futex_wait(nr, addr, FUTEX_WAIT_PRIVATE, expected, mut ts, 0u64, 0u32)
         };

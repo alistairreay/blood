@@ -74,12 +74,14 @@ pub fn rt_host_alloc_aligned(bytes: u64, align: u64) -> u64 {
         if (eff_align & (eff_align - 1u64)) != 0u64 { return 0u64 }
         let eff_bytes: u64 = if bytes == 0u64 { 1u64 } else { bytes };
         std.rt.win_opt_ptr_raw_uncounted(provide { std.rt.WinRtSys } { std.rt.WinRtSys.aligned_malloc(eff_bytes, eff_align) })
-    } else if align <= 16u64 {
+    } else if align <= 16u64 && !(std.os.linux() && rt_ptr_bytes() == 4) {
         rt_alloc_host(bytes)
     } else {
+        // ARM glibc malloc only promises 8 bytes. A cached block can be reused at 16.
+        let eff_align = if align < 16 { 16u64 } else { align }
         provide { std.rt.RtSys } {
             let mem: u64 = 0u64;
-            let rc: i32 = std.rt.RtSys.posix_memalign(mut mem, align, bytes);
+            let rc: i32 = std.rt.RtSys.posix_memalign(mut mem, eff_align, bytes);
             if rc != 0 { 0u64 } else { mem }
         }
     }
@@ -94,7 +96,7 @@ pub fn rt_alloc(bytes: u64) -> u64 {
         let guarded: u64 = rt_guard_alloc(bytes, 16u64);
         if guarded != 0u64 { return guarded }
     }
-    rt_alloc_host(bytes)
+    if std.os.linux() && rt_ptr_bytes() == 4 { rt_host_alloc_aligned(bytes, 16) } else { rt_alloc_host(bytes) }
 }
 
 /// Frees a block [[rt_alloc]] returned: one the page-guarded vault handed out goes back to the vault
@@ -484,7 +486,7 @@ priv fn block_new(k: u64, align: u64, flags: u64) -> u64 {
         }
         block_new_slow(k, align, flags)
     } else if std.os.target_os() != 2u8 && align <= 16u64 && (flags & CACHE_GUARD_ON) == 0u64 {
-        rt_alloc_host(alloc_size(k))
+        rt_host_alloc_aligned(alloc_size(k), align)
     } else {
         block_new_slow(k, align, flags)
     }
@@ -875,7 +877,7 @@ priv fn env_starts(p: u64, prefix: str) -> bool {
 priv fn env_has_prefix(env: u64, prefix: str) -> bool {
     if env == 0u64 { false } else {
         loop (i: u64 = 0u64) {
-            let entry: u64 = rt_load_u64(env, i << 3u64);
+            let entry: u64 = rt_load_ptr(env, i);
             if entry == 0u64 { break false }
             else if env_starts(entry, prefix) { break true }
             else { continue(i + 1u64) }
@@ -1065,8 +1067,8 @@ priv fn pool_env_scan_cstr(p: u64, st: PoolEnvScan, mode: EnvCase) -> PoolEnvSca
 fn pool_env_limit(env: u64) -> u64 {
     if env == 0u64 { return 0u64 }
     let mode: EnvCase = if std.os.target_os() == 2u8 { EnvCase.WinKey } else { EnvCase.Exact };
-    let st: PoolEnvScan = loop (off: u64 = 0u64, cur: PoolEnvScan = PoolEnvScan.Match { idx: 0u64 }) {
-        let p: u64 = rt_load_u64(env, off);
+    let st: PoolEnvScan = loop (index: u64 = 0u64, cur: PoolEnvScan = PoolEnvScan.Match { idx: 0u64 }) {
+        let p: u64 = rt_load_ptr(env, index);
         if p == 0u64 {
             break cur
         } else {
@@ -1074,7 +1076,7 @@ fn pool_env_limit(env: u64) -> u64 {
             if ns is PoolEnvScan.Done { .. } {
                 break ns
             } else {
-                continue(off + 8u64, ns)
+                continue(index + 1, ns)
             }
         }
     };
@@ -1412,7 +1414,7 @@ priv fn env_is(p: u64, want: str) -> bool { env_is_case(p, want, EnvCase.Exact) 
 priv fn env_has_case(env: u64, want: str, mode: EnvCase) -> bool {
     if env == 0u64 { false } else {
         loop (i: u64 = 0u64) {
-            let entry: u64 = rt_load_u64(env, i << 3u64);
+            let entry: u64 = rt_load_ptr(env, i);
             if entry == 0u64 { break false }
             else if env_is_case(entry, want, mode) { break true }
             else { continue(i + 1u64) }
@@ -2886,7 +2888,7 @@ pub fn buf_alloc_zeroed_buf_aligned(want: u64, elem_size: u64, elem_align: u64, 
     }
     let align: u64 = elem_align;
     let flags: u64 = rt_sanitize_flags();
-    let raw: u64 = if total >= BUF_ZERO_CALLOC_MIN && align <= 16u64 && (flags & CACHE_SAN_ACTIVE) == 0u64 {
+    let raw: u64 = if rt_ptr_bytes() == 8 && total >= BUF_ZERO_CALLOC_MIN && align <= 16u64 && (flags & CACHE_SAN_ACTIVE) == 0u64 {
         maybe_tune_glibc_mmap(total, flags);
         provide { std.rt.RtSys } { std.rt.RtSys.calloc(total, 1u64) }
     } else { 0u64 };
@@ -3110,6 +3112,7 @@ priv fn buf_reallocs_flags(data: u64, cap: u64, new_cap: u64, elem_size: u64, el
     if std.os.target_os() == 3u8 {
         return data != 0u64 && cap != 0u64 && (cap | new_cap | elem_size) < 4294967296u64 && elem_align <= 16u64
     }
+    if rt_ptr_bytes() == 4 { return false }
     if data == 0u64 || cap == 0u64 || (cap | new_cap | elem_size) >= 4294967296u64
         || elem_align > 16u64
         || (flags & (CACHE_SAN_INIT | CACHE_SAN_ACTIVE)) != CACHE_SAN_INIT {
@@ -3686,7 +3689,7 @@ priv shareable extern service RtProfStack {
     @target(os: "macos") @indirect fn call_get_stackaddr_np(fp: u64, thr: u64) -> u64;
     @target(os: "macos") @indirect fn call_get_stacksize_np(fp: u64, thr: u64) -> u64;
     @target(os: "linux") @indirect fn call_getattr_np(
-        fp: u64, thr: u64, mut attr: ProfPthreadAttr,
+        fp: u64, thr: std.ffi.CSize, mut attr: ProfPthreadAttr,
     ) -> i32;
     @target(os: "linux") @indirect fn call_attr_getstack(
         fp: u64, mut attr: ProfPthreadAttr, mut base: u64, mut size: u64,
@@ -3844,10 +3847,10 @@ priv fn prof_claim_emit() -> bool {
 priv fn prof_env_u64(env: u64, key: str, max_val: u64) -> (u8, u64) {
     if env == 0u64 { return (0u8, 0u64) }
     let klen: u64 = key.len();
-    loop (off: u64 = 0u64) {
-        let p: u64 = rt_load_u64(env, off);
+    loop (index: u64 = 0u64) {
+        let p: u64 = rt_load_ptr(env, index);
         if p == 0u64 { break (0u8, 0u64) }
-        if !env_prefix_case(p, key, EnvCase.Exact) { continue(off + 8u64) }
+        if !env_prefix_case(p, key, EnvCase.Exact) { continue(index + 1) }
         break loop (i: u64 = klen, n: u64 = 0u64, digits: u64 = 0u64) {
             let c: u8 = rt_load_u8(p, i);
             if c == 0u8 {
@@ -4175,7 +4178,8 @@ priv fn rt_prof_init_retain(config: ProfRetainConfig) {
                 let info = ProfDlInfo { words: [0u64; 4] };
                 let ok: i32 = provide { RtProfBacktrace } { RtProfBacktrace.call_dladdr(dl_fp, sym, mut info) };
                 if ok != 0i32 {
-                    rt_store_u64(ptr, PROF_RET_IMAGE_BASE, info.words[1]);
+                    let image_base = if rt_ptr_bytes() == 4 { info.words[0] >> 32 } else { info.words[1] }
+                    rt_store_u64(ptr, PROF_RET_IMAGE_BASE, image_base)
                 }
             }
         }
@@ -4394,7 +4398,7 @@ priv fn prof_pc_in_image(adj: u64, base: u64) -> bool {
 
 /// Pure-Blood, lock-free, allocation-free frame-pointer walker matching
 /// `compiler/llvm/llvm_crash_unwind.blood`'s alignment and monotonicity invariants.
-/// Fails closed when `[stack_lo, stack_hi)` is empty/inverted or on null, unaligned (`& 7 != 0`),
+/// Fails closed when `[stack_lo, stack_hi)` is empty/inverted or on null, unaligned,
 /// out-of-bounds, non-increasing (cyclic), excessive-jump (`>= 16 MiB`), or invalid-PC frames.
 /// Writes up to 6 adjusted (`pc - 1`) in-image PCs into `out` after skipping `skip` raw frames.
 @overflow(trap)
@@ -4404,15 +4408,17 @@ priv fn prof_walk_fp(
 ) -> u64 {
     if stack_hi == 0u64 || stack_lo >= stack_hi { return 0u64 }
     let eff_max: u64 = if max_walk > PROF_FP_MAX_WALK { PROF_FP_MAX_WALK } else { max_walk };
+    let word = rt_ptr_bytes()
+    let frame_bytes = word * 2
     let cur: u64 = start_fp;
     let step: u64 = 0u64;
     let out_i: u64 = 0u64;
     while step < eff_max && out_i < 6u64 {
-        if cur < PROF_FP_MIN_ADDR || (cur & 7u64) != 0u64 { break }
-        if cur > std.u64.MAX - 16u64 { break }
-        if cur < stack_lo || cur + 16u64 > stack_hi { break }
-        let next_fp: u64 = rt_load_u64(cur, 0u64);
-        let raw_ret: u64 = rt_load_u64(cur, 8u64);
+        if cur < PROF_FP_MIN_ADDR || (cur & (word - 1)) != 0u64 { break }
+        if cur > std.u64.MAX - frame_bytes { break }
+        if cur < stack_lo || cur + frame_bytes > stack_hi { break }
+        let next_fp = rt_load_ptr(cur, 0)
+        let raw_ret = rt_load_ptr(cur, 1)
         if raw_ret < PROF_FP_MIN_ADDR { break }
         let adj: u64 = raw_ret - 1u64;
         if step >= skip && prof_pc_in_image(adj, base) {
@@ -4463,7 +4469,7 @@ priv fn prof_thread_stack_bounds(tbl: u64, rptr: u64) -> (u64, u64) {
             let thr: u64 = provide { ThreadSys } { ThreadSys.self_id() };
             let attr = ProfPthreadAttr { words: [0u64; 8] };
             let ok: i32 = provide { RtProfStack } {
-                RtProfStack.call_getattr_np(get_fp, thr, mut attr)
+                RtProfStack.call_getattr_np(get_fp, std.ffi.CSize.from_u64(thr), mut attr)
             };
             if ok == 0i32 {
                 let sbase: u64 = 0u64;
@@ -4531,7 +4537,9 @@ priv fn prof_capture_callers(tbl: u64, rptr: u64) -> (u64, u64, u64, u64, u64, u
     let out_i: u64 = 0u64;
     let i: u64 = 2u64;
     while i < n && out_i < 6u64 {
-        let pc: u64 = buf.pcs[i];
+        let pc = if rt_ptr_bytes() == 4 {
+            (buf.pcs[i >> 1] >> ((i & 1) * 32)) & 0xffffffffu64
+        } else { buf.pcs[i] }
         if pc > 1u64 {
             let adj: u64 = pc - 1u64;
             if prof_pc_in_image(adj, base) {

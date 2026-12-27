@@ -72,6 +72,8 @@ test "term_exit: arch parser matches exact NUL-terminated machine names and fail
 test "term_exit: uc_sigmask lookup matches pinned Linux/Darwin offsets and rejects unknown" {
     assert te_uc_mask_for(0u8, TE_ARCH_X86_64) == (296u32, 128u32)
     assert te_uc_mask_for(0u8, TE_ARCH_AARCH64) == (40u32, 128u32)
+    assert te_parse_uts_machine(te_test_uts(260u64, "armv7l"), 0u8) == TE_ARCH_ARMV7
+    assert te_uc_mask_for(0u8, TE_ARCH_ARMV7) == (104u32, 128u32)
     assert te_uc_mask_for(1u8, TE_ARCH_X86_64) == (4u32, 4u32)
     assert te_uc_mask_for(1u8, TE_ARCH_AARCH64) == (4u32, 4u32)
     assert te_uc_mask_for(0u8, TE_ARCH_UNKNOWN) == (0u32, 0u32)

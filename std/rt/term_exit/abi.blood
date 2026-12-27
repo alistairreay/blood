@@ -160,7 +160,7 @@ priv shareable extern service TermExitAuxSys {
 @target(os: "linux", os: "macos")
 priv shareable extern service TermExitSym {
     @c_symbol("blood_term_on_signal")
-    fn on_signal() -> std.ffi.CFn<fn(i32, u64, u64)>;
+    fn on_signal() -> std.ffi.CFn<fn(i32, Option<TePtr>, Option<TePtr>)>;
     @c_symbol("blood_term_on_sigcont")
     fn on_sigcont() -> std.ffi.CFn<fn(i32)>;
 }
@@ -328,6 +328,7 @@ priv fn te_linux_sigaction_probe_buf() -> std.os.LinuxSigaction {
 @inline
 @overflow(wrap)
 priv fn te_linux_sigaction_abi_tag(probe: std.os.LinuxSigaction) -> u32 {
+    if rt_ptr_bytes() == 4 { return LINUX_SA_ABI_GLIBC }
     if probe.flags == LINUX_SA_PROBE_SENTINEL { LINUX_SA_ABI_BIONIC } else { LINUX_SA_ABI_GLIBC }
 }
 
@@ -340,6 +341,7 @@ priv fn te_linux_sigaction_encode(
 ) -> Option<std.os.LinuxSigaction> {
     match act {
         .Some(want) => {
+            if rt_ptr_bytes() == 4 { return .Some(armv7_sigaction_pack(want)) }
             if !bionic { return .Some(want) }
             let mask: [u64; 16] = [0; 16]
             mask[0] = want.handler
@@ -364,6 +366,7 @@ priv fn te_linux_sigaction_decode(
     bionic: bool,
     raw: std.os.LinuxSigaction,
 ) -> std.os.LinuxSigaction {
+    if rt_ptr_bytes() == 4 { return armv7_sigaction_unpack(raw) }
     if !bionic { return raw }
     let mask: [u64; 16] = [0; 16]
     mask[0] = raw.mask[1]
@@ -379,7 +382,7 @@ priv fn te_linux_sigaction_decode(
 /// Async-signal-safe Linux `sigaction(2)` over `TermExitSigSys`.
 ///
 /// Calls only `@intrinsic`s, `TermExitSigSys.linux_sigaction`, shared constants, and its own
-/// `te_linux_sigaction_*` helpers (zero `provide` blocks, zero closures, zero `root_at` edges,
+/// `te_linux_sigaction_*` helpers plus inline ARMv7 word packing (zero `provide` blocks, zero closures, zero `root_at` edges,
 /// and zero `priv fn` calls into `std/rt/linux_sigaction.blood`): `step_cone_with_reach` is
 /// context-insensitive and `emit_direct_leaf_prefilter` rejects counted helpers outright, so
 /// sharing even `@inline` helpers with `linux_sigaction_errno` would pull this signal-handler

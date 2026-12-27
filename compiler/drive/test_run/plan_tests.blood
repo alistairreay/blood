@@ -1304,7 +1304,7 @@ test "K2 494 changing an implicit impl alone picks failing reflexive beside pass
                 let vm = blood.runner.vm_test_module(prog)?
                 let ix = blood.eval.test_index_gapped(vm.module, vm.gaps)
                 let budget = blood.eval.Budget { max_steps: blood.runner.VM_TEST_STEPS, max_allocs: blood.runner.VM_TEST_ALLOCS }
-                let run = blood.eval.eval_test_case_timed(vm.module, mut ix, 0, [], budget, blood.runner.vm_target_os(prog.target), 10000)
+                let run = blood.eval.eval_test_case_timed(vm.module, mut ix, 0, [], budget, blood.runner.vm_target_os(prog.target), blood.eval.interp_guest_ptr_width(prog.target), 10000)
                 if run is .Finished { verdict: .Pass { .. } } { passed.push(p.picks[i].name.clone()) }
                 if run is .Finished { verdict: .Fail { kind: .AssertionFailed, .. } } { failed.push(p.picks[i].name.clone()) }
             }

@@ -588,10 +588,11 @@ priv fn te_dispatch_signal(st: u64, signo: i32, has_orig: bool, orig_lo: u64) ne
 @target(os: "linux", os: "macos")
 @c_fn("blood_term_on_signal", signal_safe: true)
 @overflow(wrap)
-priv fn te_on_signal(signo: i32, _info: u64, uctx: u64) needs { TermExitSigSys } {
+priv fn te_on_signal(signo: i32, _info: Option<TePtr>, context: Option<TePtr>) needs { TermExitSigSys } {
     if std.os.target() is .Windows | .Wasm { return }
     let st: u64 = te_get_state()
     if st == 0u64 { return }
+    let uctx: u64 = match context { .Some(p) => p.addr, .None => 0 }
     let has_orig: bool = uctx != 0u64
     let orig_lo: u64 = 0u64
     if has_orig {
@@ -892,7 +893,7 @@ priv fn te_root_hooks() {
     if std.os.target() is .Windows | .Wasm { return }
     if false {
         provide { WinKernelSys, std.rt.WinRtSys, WinTermSym, TermExitSigSys } {
-            te_on_signal(0i32, 0u64, 0u64)
+            te_on_signal(0i32, .None, .None)
             te_on_sigcont(0i32)
             twx_restore_abnormal_exit()
             twx_restore_abnormal_exit_async()

@@ -1119,6 +1119,30 @@ priv fn rt_load_u8(base: u64, off: u64) -> u8 = @intrinsic("rt_load_u8");
 @overflow(trap)
 priv fn rt_load_u64(base: u64, off: u64) -> u64 = @intrinsic("rt_load_u64");
 
+/// Little-endian `u32` at `p + off` from four byte loads, which LLVM folds into one 32-bit load.
+@inline(always)
+priv fn rt_load_u32(p: u64, off: u64) -> u64 {
+    rt_load_u8(p, off).to_u64() | (rt_load_u8(p, off + 1u64).to_u64() << 8u64)
+        | (rt_load_u8(p, off + 2u64).to_u64() << 16u64) | (rt_load_u8(p, off + 3u64).to_u64() << 24u64)
+}
+
+/// Function values are two native pointers. Their alignment is the target pointer
+/// width, while Blood stores opaque FFI handles in a fixed 64-bit word.
+@inline(always)
+priv fn rt_ptr_bytes() -> u64 { std.mem.align_of<fn() -> u64>() }
+
+/// Linux ILP32 uses 32-bit pointers, longs and libc time_t. Blood's C scalar
+/// wrappers always occupy eight bytes internally, even on this target.
+@inline(always)
+pub fn linux_ilp32() -> bool { std.os.linux() && rt_ptr_bytes() == 4 }
+
+/// Read a slot in a C pointer vector, widening the address to a runtime word.
+@inline(always)
+priv fn rt_load_ptr(base: u64, index: u64) -> u64 {
+    if rt_ptr_bytes() == 4 { rt_load_u32(base, index << 2) }
+    else { rt_load_u64(base, index << 3) }
+}
+
 @overflow(trap)
 priv fn rt_store_u8(base: u64, off: u64, val: u8) = @intrinsic("rt_store_u8");
 

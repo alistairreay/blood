@@ -10,15 +10,24 @@ namespace std.rt;
 @overflow(wrap)
 priv fn te_sleep_us(usec: i32) needs { TermExitSigSys } {
     if std.os.target() is .Windows | .Wasm { return }
-    let tv: TeTimeval = TeTimeval { sec: 0i64, usec, pad: 0i32 }
+    let seconds = if std.os.linux() && rt_ptr_bytes() == 4 { usec.to_i64() << 32 } else { 0i64 }
+    let tv = TeTimeval { sec: seconds, usec, pad: 0i32 }
     let _ = TermExitSigSys.select_sleep(0i32, Option<TePtr>.None, Option<TePtr>.None, Option<TePtr>.None, mut tv)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn te_clock_read(mut ts: std.os.Timespec) -> i32 needs { TermExitSigSys } {
+    let rc = TermExitSigSys.clock_gettime(std.os.CLOCK_MONOTONIC, mut ts)
+    if rc == 0 { rt_decode_timespec(mut ts) }
+    rc
 }
 
 @overflow(wrap)
 priv fn te_monotonic_ms() -> i64 needs { TermExitSigSys } {
     if std.os.target() is .Windows | .Wasm { return -1i64 }
     let ts: std.os.Timespec = std.os.Timespec { sec: 0i64, nsec: 0i64 }
-    if TermExitSigSys.clock_gettime(std.os.CLOCK_MONOTONIC, mut ts) < 0i32 { return -1i64 }
+    if te_clock_read(mut ts) < 0i32 { return -1i64 }
     (ts.sec * 1000i64) + (ts.nsec / TE_NS_PER_MS)
 }
 
@@ -44,7 +53,7 @@ priv fn te_wait_atomic_flag_ms(flag_addr: u64, want: u32, max_ms: i32) needs { T
     let fallback_iters: i64 = max_ms.to_i64() * 10i64
     let max_dsec: i64 = (TE_INT64_MAX - TE_NS_PER_SEC) / TE_NS_PER_SEC
     let start: std.os.Timespec = std.os.Timespec { sec: 0i64, nsec: 0i64 }
-    let have_clock: bool = TermExitSigSys.clock_gettime(std.os.CLOCK_MONOTONIC, mut start) == 0i32
+    let have_clock: bool = te_clock_read(mut start) == 0i32
     let iters: i64 = 0i64
     loop {
         if std.rt.atomic_load_at<u32>(flag_addr, std.sync.Ordering.Acquire) == want { break () }
@@ -53,7 +62,7 @@ priv fn te_wait_atomic_flag_ms(flag_addr: u64, want: u32, max_ms: i32) needs { T
             if iters >= max_iters { break () }
             if iters > 0i64 {
                 let now: std.os.Timespec = std.os.Timespec { sec: 0i64, nsec: 0i64 }
-                if TermExitSigSys.clock_gettime(std.os.CLOCK_MONOTONIC, mut now) != 0i32 {
+                if te_clock_read(mut now) != 0i32 {
                     have_clock = false
                     if iters >= fallback_iters { break () }
                 } else {

@@ -1385,8 +1385,9 @@ test "64-bit Linux runtime and entry C declarations emit nonlazybind; other targ
         let rows: Vec<EmitRow> = []
         push_c_decls(mut rows, ["getauxval", "syscall"], t)
         assert rows.len() == 2
-        assert rows[0].text == "declare i64 @getauxval(i64) nounwind${nonlazy_attr}\n"
-        assert rows[1].text == "declare i64 @syscall(i64, ...) nounwind${nonlazy_attr}\n"
+        let word = if p.ptr_width is .B32 { "i32" } else { "i64" }
+        assert rows[0].text == "declare $word @getauxval($word) nounwind${nonlazy_attr}\n"
+        assert rows[1].text == "declare $word @syscall($word, ...) nounwind${nonlazy_attr}\n"
         if !target_is_windows(t) {
             let sj = target_setjmp_abi(t)
             assert sj.setjmp_decl
@@ -1406,6 +1407,7 @@ test "64-bit Linux runtime and entry C declarations emit nonlazybind; other targ
         ("x86_64-unknown-linux-gnu", .Program, .Yes, 20),
         ("aarch64-unknown-linux-gnu", .Library, .Yes, 20),
         ("aarch64-unknown-linux-gnu", .Program, .Yes, 20),
+        ("armv7-unknown-linux-gnueabihf", .Program, .No, 20),
         ("aarch64-unknown-linux-android28", .Library, .No, 20),
         ("aarch64-unknown-linux-android28", .Program, .No, 20),
         ("aarch64-apple-darwin", .Program, .No, 15),
@@ -1429,6 +1431,7 @@ test "64-bit Linux runtime and entry C declarations emit nonlazybind; other targ
     let tb_cases: Vec<(str, ExpectNonLazy)> = [
         ("x86_64-unknown-linux-gnu", .Yes),
         ("aarch64-unknown-linux-gnu", .Yes),
+        ("armv7-unknown-linux-gnueabihf", .No),
         ("arm64-apple-macosx15.0", .No),
     ]
     for (triple, expect) in move tb_cases {
@@ -1461,6 +1464,9 @@ test "64-bit Linux runtime and entry C declarations emit nonlazybind; other targ
     assert park_wake_unit_ir("x86_64-unknown-linux-gnu")?.contains(want_sc_lx)
     assert park_wake_unit_ir("aarch64-unknown-linux-gnu")?.contains(want_sc_lx)
     assert park_wake_unit_ir("aarch64-unknown-linux-android28")?.contains(want_sc_an)
+    let arm = park_wake_unit_ir("armv7-unknown-linux-gnueabihf")?
+    assert arm.contains("declare i32 @syscall(i32, ...) nounwind\n")
+    assert arm.contains("call i32 (i32, ...) @syscall(i32 240, i32")
 }
 
 test "64-bit Linux shard merge keeps nonlazybind and omits RtLibUseGOT" {

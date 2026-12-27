@@ -306,6 +306,7 @@ priv fn linux_sched_affinity_nr_for(arch: Option<std.os.CpuArch>, op: AffinityOp
             .Get => 204i64,
             .Set => 203i64,
         }),
+        .Some(.Armv7) => .Some(match op { .Get => 242, .Set => 241 }),
         .Some(.Aarch64) => .Some(match op {
             .Get => 123i64,
             .Set => 122i64,
@@ -744,6 +745,7 @@ priv fn win_detect_host_info() -> HostInfo needs { std.sys.Env, BenchWaitSys } {
         match std.os.host_cpu() {
             .X86_64 => "x86_64",
             .Aarch64 => "aarch64",
+            .Armv7 => "armv7",
         }
     }
     let cores: u64 = if si.number_of_processors > 0u32 { si.number_of_processors.to_u64() } else { 1u64 }

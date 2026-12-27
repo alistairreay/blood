@@ -541,7 +541,7 @@ test "gate_promoted" { assert helper(1) == 7 && win() == 7 }
                 let vm = blood.runner.vm_test_module(prog)?
                 assert vm.gaps.len() == 0
                 let ix = blood.eval.test_index_gapped(vm.module, vm.gaps)
-                let run = blood.eval.eval_test_case_timed(vm.module, mut ix, 0, [], budget, blood.runner.vm_target_os(prog.target), 10000)
+                let run = blood.eval.eval_test_case_timed(vm.module, mut ix, 0, [], budget, blood.runner.vm_target_os(prog.target), blood.eval.interp_guest_ptr_width(prog.target), 10000)
                 assert run is .Finished { verdict: .Fail { kind: .AssertionFailed, .. } }
             }
 
@@ -555,7 +555,7 @@ test "gate_promoted" { assert helper(1) == 7 && win() == 7 }
             let prog_win = cs_win.closed(p_gate)?
             let vm_win = blood.runner.vm_test_module(prog_win)?
             let ix_win = blood.eval.test_index_gapped(vm_win.module, vm_win.gaps)
-            let run_win = blood.eval.eval_test_case_timed(vm_win.module, mut ix_win, 0, [], budget, blood.runner.vm_target_os(prog_win.target), 10000)
+            let run_win = blood.eval.eval_test_case_timed(vm_win.module, mut ix_win, 0, [], budget, blood.runner.vm_target_os(prog_win.target), blood.eval.interp_guest_ptr_width(prog_win.target), 10000)
             assert run_win is .Finished { verdict: .Pass { .. } }
         }
     }

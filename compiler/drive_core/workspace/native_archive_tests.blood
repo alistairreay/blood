@@ -141,10 +141,13 @@ test "pkg_native_link fails closed when Ffi.archives omits the requested target"
         let d = mem_files()
         pkg_test_put(mut d, "ws/package.blood", "Package { name: \"app\", ffi: Ffi { symbols: [], archives: [Archive { target: \"macos-arm64\", url: \"https://example.invalid/a.tar.gz\", sha256: \"$NA_TEST_SHA_A\" }] } }\n")?
         pkg_test_put(mut d, "ws/main.blood", "namespace app\npub fn main() {}\n")?
-        let res = try pkg_native_link(mut d, "ws", "main.blood", "linux-x64")
-        match res {
-            .Err(WorkspaceFault.Malformed { at, .. }) => assert at.contains("no prebuilt native archive for target 'linux-x64'"),
-            _ => assert false,
+        for target in ["linux-x64", "linux-armv7", "armv7-unknown-linux-gnueabihf"] {
+            let want = if target == "linux-x64" { "linux-x64" } else { "linux-armv7" }
+            let res = try pkg_native_link(mut d, "ws", "main.blood", target)
+            match res {
+                .Err(WorkspaceFault.Malformed { at, .. }) => assert at.contains("no prebuilt native archive for target '$want'"),
+                _ => assert false,
+            }
         }
     }
 }

@@ -82,11 +82,11 @@ pub const std.os.STATX_LITE: u32 = std.os.STATX_TYPE | std.os.STATX_NLINK | std.
 pub const std.os.STATX_LITE_MTIME: u32 = std.os.STATX_LITE | std.os.STATX_MTIME;
 
 priv fn nr_statx() -> i64 {
-    match std.os.host_cpu() { std.os.CpuArch.Aarch64 => 291i64, std.os.CpuArch.X86_64 => 332i64 }
+    match std.os.host_cpu() { std.os.CpuArch.Aarch64 => 291i64, std.os.CpuArch.X86_64 => 332i64, .Armv7 => 397 }
 }
 
 priv fn nr_fstatfs() -> i64 {
-    match std.os.host_cpu() { std.os.CpuArch.Aarch64 => 44i64, std.os.CpuArch.X86_64 => 138i64 }
+    match std.os.host_cpu() { std.os.CpuArch.Aarch64 => 44i64, std.os.CpuArch.X86_64 => 138i64, .Armv7 => 100 }
 }
 
 priv fn std.os.fstatfs_once(nr: i64, raw: i64, mut sfs: LinuxStatfsBuf) fails { std.os.Errno } {

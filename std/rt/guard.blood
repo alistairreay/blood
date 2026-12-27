@@ -262,7 +262,7 @@ priv fn guard_read_knobs(env: u64) -> (u64, u64) {
 fn guard_read_knobs_in(env: u64, mode: EnvCase) -> (u64, u64) {
     let ring_key: str = "BLOOD_RT_GUARD_QUARANTINE="
     loop (i: u64 = 0u64, flags: u64 = 0u64, cap: u64 = GUARD_DEFAULT_QUARANTINE) {
-        let entry: u64 = if env == 0u64 { 0u64 } else { rt_load_u64(env, i << 3u64) }
+        let entry: u64 = if env == 0u64 { 0u64 } else { rt_load_ptr(env, i) }
         if entry == 0u64 {
             break (flags, cap)
         } else if env_is_case(entry, "BLOOD_RT_GUARD_UNDERFLOW=1", mode) {
@@ -570,7 +570,8 @@ priv fn guard_vault_open_into(out_a: u64) -> u64 {
     } else {
         guard_read_knobs(guard_fallback_env())
     }
-    let (base, vault_bytes): (u64, u64) = loop (want: u64 = GUARD_VAULT_64G) {
+    let initial = if rt_ptr_bytes() == 4 { GUARD_VAULT_1G } else { GUARD_VAULT_64G }
+    let (base, vault_bytes): (u64, u64) = loop (want: u64 = initial) {
         let got: u64 = rt_once_map_record(out_a, 16u64, want, false)
         if guard_mapped(got) { break (got, want) }
         else if want <= GUARD_VAULT_1G { break (0u64, 0u64) }

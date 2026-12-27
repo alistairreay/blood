@@ -12,8 +12,7 @@
 /// constants, and the shared `std.rt` raw-load intrinsics from `std/rt/mem.blood`.
 namespace std.rt;
 
-/// A C `timespec`: `{ time_t tv_sec; long tv_nsec; }`, two 64-bit integers on every supported
-/// target.
+/// Runtime clock values. The time32 libc boundary packs both fields in the first word.
 @derive(Copy)
 @repr(C)
 pub struct std.os.Timespec {
@@ -69,7 +68,7 @@ pub shareable extern service std.rt.RtSys {
     @target(os: "linux", os: "macos") priv fn dlerror() -> u64 = "dlerror";
     /// Calls glibc `int malloc_trim(size_t pad)` resolved via [[dlsym]], so macOS and musl links
     /// carry zero undefined `malloc_trim` symbol.
-    @target(os: "linux") @indirect priv fn call_malloc_trim(fp: u64, pad: u64) -> i32;
+    @target(os: "linux") @indirect priv fn call_malloc_trim(fp: u64, pad: std.ffi.CSize) -> i32;
     /// Calls Darwin `size_t malloc_zone_pressure_relief(malloc_zone_t *zone, size_t goal)`
     /// directly (public since macOS 10.7 and iOS 4.3); pass `0` for `zone` to relieve all zones.
     @target(os: "macos")
@@ -131,7 +130,7 @@ priv fn rt_posix_errno(fallback: i32) -> i32 {
 pub fn std.rt.read_map_raw_at(fd: i32, offset: u64, bytes: u64) -> (u64, u64) fails { std.os.Errno } {
     if fd < 0 {
         fail std.os.Errno { code: std.os.EBADF }
-    } else if offset > 0x7fff_ffff_ffff_ffffu64 {
+    } else if offset > 0x7fff_ffff_ffff_ffffu64 || (std.os.linux() && rt_ptr_bytes() == 4 && offset > 0x7fff_ffffu64) {
         fail std.os.Errno { code: std.os.EINVAL }
     } else if bytes == 0u64 {
         (0u64, 0u64)
@@ -959,7 +958,7 @@ pub fn std.rt.trim_heap() -> bool {
             false
         } else {
             provide { std.rt.RtSys } {
-                std.rt.RtSys.call_malloc_trim(fp, 0u64) != 0i32
+                std.rt.RtSys.call_malloc_trim(fp, std.ffi.CSize.from_u64(0)) != 0i32
             }
         }
     } else {

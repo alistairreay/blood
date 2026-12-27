@@ -77,14 +77,14 @@ priv fn push_hex_field(mut out: str, s: HexFieldSpec) {
     ])
 }
 
-priv fn push_sym_init_linux_maps(mut out: str, errno_fn: str) {
+priv fn push_sym_init_linux_maps(mut out: str, pw: PtrWidth, errno_fn: str) {
     push_ir_lines(mut out, [
         "  %self_va = ptrtoint ptr @__blood_unwind_write to i64",
         "  %mfd = call i32 (ptr, i32, ...) @open(ptr nonnull @.crash_maps, i32 0)",
         "  %mfd_ok = icmp sge i32 %mfd, 0\n  br i1 %mfd_ok, label %mp_read, label %aux_try",
         "mp_read:\n  %mp_llen0 = phi i64 [ 0, %sym_init ], [ %mp_llen_after, %mp_chunk_end ], [ %mp_llen0, %mp_eintr ]",
         "  %mp_tr0 = phi i1 [ false, %sym_init ], [ %mp_tr_after, %mp_chunk_end ], [ %mp_tr0, %mp_eintr ]",
-        "  %mnr = call i64 @read(i32 %mfd, ptr %rd_buf, i64 1024)",
+        if pw is .B32 { "  %mnr32 = call i32 @read(i32 %mfd, ptr %rd_buf, i32 1024)\n  %mnr = sext i32 %mnr32 to i64" } else { "  %mnr = call i64 @read(i32 %mfd, ptr %rd_buf, i64 1024)" },
         "  %mnr_pos = icmp sgt i64 %mnr, 0\n  br i1 %mnr_pos, label %mp_byte_loop, label %mp_rd_err",
         "mp_rd_err:\n  %mnr_neg = icmp slt i64 %mnr, 0\n  br i1 %mnr_neg, label %mp_eintr_chk, label %mp_close_miss",
         "mp_eintr_chk:\n  %mep = call ptr @$errno_fn()\n  %mev = load i32, ptr %mep, align 4",
@@ -165,19 +165,23 @@ priv fn push_sym_init_linux_maps(mut out: str, errno_fn: str) {
     ])
 }
 
-priv fn push_sym_init_linux_auxv(mut out: str) {
+priv fn elf_field(pw: PtrWidth, elf32: u64, elf64: u64) -> u64 {
+    if pw is .B32 { elf32 } else { elf64 }
+}
+
+priv fn push_sym_init_linux_auxv(mut out: str, pw: PtrWidth) {
     push_ir_lines(mut out, [
         "aux_try:\n  store i1 false, ptr %maps_hit, align 1\n  store i1 false, ptr %bias_ok, align 1\n  store i1 false, ptr %fb_ok, align 1",
-        "  %ph_va = call i64 @getauxval(i64 3)\n  %ph_ent = call i64 @getauxval(i64 4)\n  %ph_num = call i64 @getauxval(i64 5)",
-        "  %ph_vok = icmp uge i64 %ph_va, 4096\n  %ph_elo = icmp uge i64 %ph_ent, 56\n  %ph_ehi = icmp ule i64 %ph_ent, 256",
+        "  ${linux_auxval_ir(pw, "%ph_va", 3)}\n  ${linux_auxval_ir(pw, "%ph_ent", 4)}\n  ${linux_auxval_ir(pw, "%ph_num", 5)}",
+        "  %ph_vok = icmp uge i64 %ph_va, 4096\n  %ph_elo = icmp uge i64 %ph_ent, ${elf_field(pw, 32, 56)}\n  %ph_ehi = icmp ule i64 %ph_ent, 256",
         "  %ph_nlo = icmp ugt i64 %ph_num, 0\n  %ph_nhi = icmp ule i64 %ph_num, 256",
         "  %pha0 = and i1 %ph_vok, %ph_elo\n  %pha1 = and i1 %pha0, %ph_ehi\n  %pha2 = and i1 %pha1, %ph_nlo\n  %pha3 = and i1 %pha2, %ph_nhi",
         "  br i1 %pha3, label %aux_ph_loop, label %bt_hdr",
         "aux_ph_loop:\n  %aphi = phi i64 [ 0, %aux_try ], [ %aphi1, %aux_ph_next ]",
         "  %aph_done = icmp uge i64 %aphi, %ph_num\n  br i1 %aph_done, label %aux_ph_end, label %aux_ph_body",
         "aux_ph_body:\n  %aph_mul = mul i64 %aphi, %ph_ent\n  %aph_cur = add i64 %ph_va, %aph_mul\n  %aph_p = inttoptr i64 %aph_cur to ptr",
-        "  %ap_ty = load i32, ptr %aph_p, align 1\n  %ap_offp = getelementptr inbounds i8, ptr %aph_p, i64 8\n  %ap_off = load i64, ptr %ap_offp, align 1",
-        "  %ap_vap = getelementptr inbounds i8, ptr %aph_p, i64 16\n  %ap_va = load i64, ptr %ap_vap, align 1",
+        "  %ap_ty = load i32, ptr %aph_p, align 1\n  %ap_offp = getelementptr inbounds i8, ptr %aph_p, i64 ${elf_field(pw, 4, 8)}\n  ${load_native_word_ir(pw, "%ap_off", "%ap_offp", 1)}",
+        "  %ap_vap = getelementptr inbounds i8, ptr %aph_p, i64 ${elf_field(pw, 8, 16)}\n  ${load_native_word_ir(pw, "%ap_va", "%ap_vap", 1)}",
         "  %is_apt_phdr = icmp eq i32 %ap_ty, 6\n  br i1 %is_apt_phdr, label %aux_got_phdr, label %aux_chk_ld0",
         "aux_got_phdr:\n  %ab_phdr = sub i64 %ph_va, %ap_va\n  store i64 %ab_phdr, ptr %sym_bias, align 8\n  store i1 true, ptr %bias_ok, align 1\n  br label %aux_ph_next",
         "aux_chk_ld0:\n  %ais_ld = icmp eq i32 %ap_ty, 1\n  %ais_o0 = icmp eq i64 %ap_off, 0\n  %ais_ld0 = and i1 %ais_ld, %ais_o0",
@@ -191,15 +195,15 @@ priv fn push_sym_init_linux_auxv(mut out: str) {
     ])
 }
 
-priv fn push_sym_init_linux_elf_phdr(mut out: str) {
+priv fn push_sym_init_linux_elf_phdr(mut out: str, pw: PtrWidth) {
     push_ir_lines(mut out, [
         "elf_stat:\n  %elf_fd = phi i32 [ %m_elf_fd, %elf_try_maps ], [ %a_elf_fd, %aux_open ]",
         "  %fst_rc = call i32 @fstat(i32 %elf_fd, ptr %st_buf)",
-        "  %st_szp = getelementptr inbounds i8, ptr %st_buf, i64 48\n  %fsz = load i64, ptr %st_szp, align 8",
-        "  %fst_ok = icmp eq i32 %fst_rc, 0\n  %fsz_ok = icmp uge i64 %fsz, 64\n  %st_good = and i1 %fst_ok, %fsz_ok",
+        "  %st_szp = getelementptr inbounds i8, ptr %st_buf, i64 ${elf_field(pw, 44, 48)}\n  ${load_native_word_ir(pw, "%fsz", "%st_szp", ptr_bytes(pw))}",
+        "  %fst_ok = icmp eq i32 %fst_rc, 0\n  %fsz_ok = icmp uge i64 %fsz, ${elf_field(pw, 52, 64)}\n  %st_good = and i1 %fst_ok, %fsz_ok",
         "  br i1 %st_good, label %elf_mmap, label %elf_close_bad",
         "elf_close_bad:\n  %cl_bad = call i32 @close(i32 %elf_fd)\n  br label %elf_fail_fb",
-        "elf_mmap:\n  %mm_i = call i64 @mmap(i64 0, i64 %fsz, i32 1, i32 2, i32 %elf_fd, i64 0)",
+        "elf_mmap:\n  ${posix_map_ir(pw, "%mm_i", "%fsz", 1, 2, "%elf_fd")}",
         "  %cl_ok = call i32 @close(i32 %elf_fd)",
         "  %mm_n1 = icmp ne i64 %mm_i, -1\n  %mm_n0 = icmp ne i64 %mm_i, 0\n  %mm_ok = and i1 %mm_n1, %mm_n0",
         "  br i1 %mm_ok, label %elf_hdr, label %elf_fail_fb",
@@ -207,12 +211,12 @@ priv fn push_sym_init_linux_elf_phdr(mut out: str) {
         "  %ehdr = inttoptr i64 %mm_i to ptr\n  %emag = load i32, ptr %ehdr, align 1",
         "  %ec4p = getelementptr inbounds i8, ptr %ehdr, i64 4\n  %ec4 = load i8, ptr %ec4p, align 1",
         "  %ec5p = getelementptr inbounds i8, ptr %ehdr, i64 5\n  %ec5 = load i8, ptr %ec5p, align 1",
-        "  %mg_ok = icmp eq i32 %emag, 1179403647\n  %c4_ok = icmp eq i8 %ec4, 2\n  %c5_ok = icmp eq i8 %ec5, 1",
+        "  %mg_ok = icmp eq i32 %emag, 1179403647\n  %c4_ok = icmp eq i8 %ec4, ${elf_field(pw, 1, 2)}\n  %c5_ok = icmp eq i8 %ec5, 1",
         "  %eh0 = and i1 %mg_ok, %c4_ok\n  %eh_ok = and i1 %eh0, %c5_ok\n  br i1 %eh_ok, label %elf_ph_init, label %elf_unmap_fb",
-        "elf_ph_init:\n  %ephop = getelementptr inbounds i8, ptr %ehdr, i64 32\n  %e_phoff = load i64, ptr %ephop, align 1",
-        "  %ephep = getelementptr inbounds i8, ptr %ehdr, i64 54\n  %e_phe16 = load i16, ptr %ephep, align 1\n  %e_phent = zext i16 %e_phe16 to i64",
-        "  %ephnp = getelementptr inbounds i8, ptr %ehdr, i64 56\n  %e_phn16 = load i16, ptr %ephnp, align 1\n  %e_phnum = zext i16 %e_phn16 to i64",
-        "  %phe_lo = icmp uge i64 %e_phent, 56\n  %phe_hi = icmp ule i64 %e_phent, 256\n  %phn_ok = icmp ugt i64 %e_phnum, 0\n  %phn_hi = icmp ule i64 %e_phnum, 256",
+        "elf_ph_init:\n  %ephop = getelementptr inbounds i8, ptr %ehdr, i64 ${elf_field(pw, 28, 32)}\n  ${load_native_word_ir(pw, "%e_phoff", "%ephop", 1)}",
+        "  %ephep = getelementptr inbounds i8, ptr %ehdr, i64 ${elf_field(pw, 42, 54)}\n  %e_phe16 = load i16, ptr %ephep, align 1\n  %e_phent = zext i16 %e_phe16 to i64",
+        "  %ephnp = getelementptr inbounds i8, ptr %ehdr, i64 ${elf_field(pw, 44, 56)}\n  %e_phn16 = load i16, ptr %ephnp, align 1\n  %e_phnum = zext i16 %e_phn16 to i64",
+        "  %phe_lo = icmp uge i64 %e_phent, ${elf_field(pw, 32, 56)}\n  %phe_hi = icmp ule i64 %e_phent, 256\n  %phn_ok = icmp ugt i64 %e_phnum, 0\n  %phn_hi = icmp ule i64 %e_phnum, 256",
         "  %pho_ok = icmp ule i64 %e_phoff, %fsz\n  %ph_rem = sub i64 %fsz, %e_phoff\n  %ph_tot = mul i64 %e_phent, %e_phnum\n  %pht_ok = icmp ule i64 %ph_tot, %ph_rem",
         "  %epc0 = and i1 %phe_lo, %phe_hi\n  %epc1 = and i1 %epc0, %phn_ok\n  %epc2 = and i1 %epc1, %phn_hi\n  %epc3 = and i1 %epc2, %pho_ok\n  %epc4 = and i1 %epc3, %pht_ok",
         "  br i1 %epc4, label %elf_ph_prep, label %elf_unmap_fb",
@@ -222,17 +226,17 @@ priv fn push_sym_init_linux_elf_phdr(mut out: str) {
         "  br i1 %from_maps, label %elf_mph_reset, label %elf_aph_chk",
         "elf_mph_reset:\n  store i1 false, ptr %bias_ok, align 1\n  br label %elf_ph_loop",
         "elf_aph_chk:\n  %ab_have = load i1, ptr %bias_ok, align 1\n  br i1 %ab_have, label %elf_ph_loop, label %elf_aph_fb",
-        "elf_aph_fb:\n  %aph_va2 = call i64 @getauxval(i64 3)\n  %afb_va = load i64, ptr %fb_bias, align 8",
+        "elf_aph_fb:\n  ${linux_auxval_ir(pw, "%aph_va2", 3)}\n  %afb_va = load i64, ptr %fb_bias, align 8",
         "  %afb_t0 = sub i64 %aph_va2, %e_phoff\n  %afb_b = sub i64 %afb_t0, %afb_va",
         "  store i64 %afb_b, ptr %sym_bias, align 8\n  store i1 true, ptr %bias_ok, align 1\n  br label %elf_ph_loop",
         "elf_ph_loop:\n  %phi = phi i64 [ 0, %elf_mph_reset ], [ 0, %elf_aph_chk ], [ 0, %elf_aph_fb ], [ %phi1, %elf_ph_next ]",
         "  %ph_done = icmp uge i64 %phi, %e_phnum\n  br i1 %ph_done, label %elf_ph_fin, label %elf_ph_body",
         "elf_ph_body:\n  %ph_mul = mul i64 %phi, %e_phent\n  %ph_at = add i64 %e_phoff, %ph_mul\n  %ph_p = getelementptr inbounds i8, ptr %ehdr, i64 %ph_at",
         "  %p_ty = load i32, ptr %ph_p, align 1\n  %is_ld = icmp eq i32 %p_ty, 1\n  br i1 %is_ld, label %elf_ph_ld, label %elf_ph_next",
-        "elf_ph_ld:\n  %p_offp = getelementptr inbounds i8, ptr %ph_p, i64 8\n  %p_off = load i64, ptr %p_offp, align 1",
-        "  %p_vap = getelementptr inbounds i8, ptr %ph_p, i64 16\n  %p_va = load i64, ptr %p_vap, align 1",
-        "  %p_fszp = getelementptr inbounds i8, ptr %ph_p, i64 32\n  %p_fsz = load i64, ptr %p_fszp, align 1",
-        "  %p_mszp = getelementptr inbounds i8, ptr %ph_p, i64 40\n  %p_msz = load i64, ptr %p_mszp, align 1",
+        "elf_ph_ld:\n  %p_offp = getelementptr inbounds i8, ptr %ph_p, i64 ${elf_field(pw, 4, 8)}\n  ${load_native_word_ir(pw, "%p_off", "%p_offp", 1)}",
+        "  %p_vap = getelementptr inbounds i8, ptr %ph_p, i64 ${elf_field(pw, 8, 16)}\n  ${load_native_word_ir(pw, "%p_va", "%p_vap", 1)}",
+        "  %p_fszp = getelementptr inbounds i8, ptr %ph_p, i64 ${elf_field(pw, 16, 32)}\n  ${load_native_word_ir(pw, "%p_fsz", "%p_fszp", 1)}",
+        "  %p_mszp = getelementptr inbounds i8, ptr %ph_p, i64 ${elf_field(pw, 20, 40)}\n  ${load_native_word_ir(pw, "%p_msz", "%p_mszp", 1)}",
         "  %msz_nz = icmp ugt i64 %p_msz, 0\n  br i1 %msz_nz, label %elf_ph_rng, label %elf_ph_next",
         "elf_ph_rng:\n  %eclo0 = load i64, ptr %code_lo, align 8\n  %echi0 = load i64, ptr %code_hi, align 8",
         "  %p_end = add i64 %p_va, %p_msz\n  %elt_lo = icmp ult i64 %p_va, %eclo0\n  %eclo1 = select i1 %elt_lo, i64 %p_va, i64 %eclo0",
@@ -251,18 +255,18 @@ priv fn push_sym_init_linux_elf_phdr(mut out: str) {
         "  %fin0 = and i1 %fin_bok, %fin_rng\n  %fin1 = and i1 %fin0, %fin_sge\n  %fin2 = and i1 %fin1, %fin_sin0\n  %fin_ok = and i1 %fin2, %fin_sin1",
         "  br i1 %fin_ok, label %elf_sec_chk, label %bt_hdr",
         "elf_unmap_fb:\n  %ef_ma = load i64, ptr %map_addr, align 8\n  %ef_ml = load i64, ptr %map_len, align 8",
-        "  %ef_um = call i32 @munmap(i64 %ef_ma, i64 %ef_ml)\n  store i64 0, ptr %map_addr, align 8\n  store i64 0, ptr %map_len, align 8",
+        "  ${posix_unmap_ir(pw, "%ef_um", "%ef_ma", "%ef_ml")}\n  store i64 0, ptr %map_addr, align 8\n  store i64 0, ptr %map_len, align 8",
         "  br label %elf_fail_fb",
         "elf_fail_fb:\n  %ef_m = load i1, ptr %maps_hit, align 1\n  br i1 %ef_m, label %aux_try, label %bt_hdr",
     ])
 }
 
-priv fn push_sym_init_linux_elf_symtab(mut out: str) {
+priv fn push_sym_init_linux_elf_symtab(mut out: str, pw: PtrWidth) {
     push_ir_lines(mut out, [
-        "elf_sec_chk:\n  %eshop = getelementptr inbounds i8, ptr %ehdr, i64 40\n  %e_shoff = load i64, ptr %eshop, align 1",
-        "  %eshep = getelementptr inbounds i8, ptr %ehdr, i64 58\n  %e_she16 = load i16, ptr %eshep, align 1\n  %shent = zext i16 %e_she16 to i64",
-        "  %eshnp = getelementptr inbounds i8, ptr %ehdr, i64 60\n  %e_shn16 = load i16, ptr %eshnp, align 1\n  %shnum = zext i16 %e_shn16 to i64",
-        "  %she_lo = icmp uge i64 %shent, 64\n  %she_hi = icmp ule i64 %shent, 256\n  %shn_ok = icmp ugt i64 %shnum, 0",
+        "elf_sec_chk:\n  %eshop = getelementptr inbounds i8, ptr %ehdr, i64 ${elf_field(pw, 32, 40)}\n  ${load_native_word_ir(pw, "%e_shoff", "%eshop", 1)}",
+        "  %eshep = getelementptr inbounds i8, ptr %ehdr, i64 ${elf_field(pw, 46, 58)}\n  %e_she16 = load i16, ptr %eshep, align 1\n  %shent = zext i16 %e_she16 to i64",
+        "  %eshnp = getelementptr inbounds i8, ptr %ehdr, i64 ${elf_field(pw, 48, 60)}\n  %e_shn16 = load i16, ptr %eshnp, align 1\n  %shnum = zext i16 %e_shn16 to i64",
+        "  %she_lo = icmp uge i64 %shent, ${elf_field(pw, 40, 64)}\n  %she_hi = icmp ule i64 %shent, 256\n  %shn_ok = icmp ugt i64 %shnum, 0",
         "  %sho_ok = icmp ule i64 %e_shoff, %fsz\n  %sh_rem = sub i64 %fsz, %e_shoff\n  %sh_tot = mul i64 %shent, %shnum\n  %sht_ok = icmp ule i64 %sh_tot, %sh_rem",
         "  %sc0 = and i1 %she_lo, %she_hi\n  %sc1 = and i1 %sc0, %shn_ok\n  %sc2 = and i1 %sc1, %sho_ok\n  %sc3 = and i1 %sc2, %sht_ok",
         "  br i1 %sc3, label %elf_sh_loop, label %bt_hdr",
@@ -272,17 +276,17 @@ priv fn push_sym_init_linux_elf_symtab(mut out: str) {
         "  %sh_typ = getelementptr inbounds i8, ptr %sh_p, i64 4\n  %sh_ty = load i32, ptr %sh_typ, align 1",
         "  %is_symtab = icmp eq i32 %sh_ty, 2\n  %is_dynsym = icmp eq i32 %sh_ty, 11\n  %is_any_sym = or i1 %is_symtab, %is_dynsym",
         "  br i1 %is_any_sym, label %elf_sym_sec, label %elf_sh_next",
-        "elf_sym_sec:\n  %so_p = getelementptr inbounds i8, ptr %sh_p, i64 24\n  %s_off = load i64, ptr %so_p, align 1",
-        "  %ss_p = getelementptr inbounds i8, ptr %sh_p, i64 32\n  %s_sz = load i64, ptr %ss_p, align 1",
-        "  %sl_p = getelementptr inbounds i8, ptr %sh_p, i64 40\n  %s_lnk32 = load i32, ptr %sl_p, align 1\n  %s_lnk = zext i32 %s_lnk32 to i64",
-        "  %se_p = getelementptr inbounds i8, ptr %sh_p, i64 56\n  %s_ent = load i64, ptr %se_p, align 1",
-        "  %se_lo = icmp uge i64 %s_ent, 24\n  %se_hi = icmp ule i64 %s_ent, 256\n  %ss_ge = icmp uge i64 %s_sz, %s_ent",
+        "elf_sym_sec:\n  %so_p = getelementptr inbounds i8, ptr %sh_p, i64 ${elf_field(pw, 16, 24)}\n  ${load_native_word_ir(pw, "%s_off", "%so_p", 1)}",
+        "  %ss_p = getelementptr inbounds i8, ptr %sh_p, i64 ${elf_field(pw, 20, 32)}\n  ${load_native_word_ir(pw, "%s_sz", "%ss_p", 1)}",
+        "  %sl_p = getelementptr inbounds i8, ptr %sh_p, i64 ${elf_field(pw, 24, 40)}\n  %s_lnk32 = load i32, ptr %sl_p, align 1\n  %s_lnk = zext i32 %s_lnk32 to i64",
+        "  %se_p = getelementptr inbounds i8, ptr %sh_p, i64 ${elf_field(pw, 36, 56)}\n  ${load_native_word_ir(pw, "%s_ent", "%se_p", 1)}",
+        "  %se_lo = icmp uge i64 %s_ent, ${elf_field(pw, 16, 24)}\n  %se_hi = icmp ule i64 %s_ent, 256\n  %ss_ge = icmp uge i64 %s_sz, %s_ent",
         "  %so_le = icmp ule i64 %s_off, %fsz\n  %so_rem = sub i64 %fsz, %s_off\n  %ss_le = icmp ule i64 %s_sz, %so_rem\n  %sl_ok = icmp ult i64 %s_lnk, %shnum",
         "  %sy0 = and i1 %se_lo, %se_hi\n  %sy1 = and i1 %sy0, %ss_ge\n  %sy2 = and i1 %sy1, %so_le\n  %sy3 = and i1 %sy2, %ss_le\n  %sy4 = and i1 %sy3, %sl_ok",
         "  br i1 %sy4, label %elf_str_sec, label %elf_sh_next",
         "elf_str_sec:\n  %st_mul = mul i64 %s_lnk, %shent\n  %st_at = add i64 %e_shoff, %st_mul\n  %str_sh = getelementptr inbounds i8, ptr %ehdr, i64 %st_at",
-        "  %sto_p = getelementptr inbounds i8, ptr %str_sh, i64 24\n  %st_off = load i64, ptr %sto_p, align 1",
-        "  %sts_p = getelementptr inbounds i8, ptr %str_sh, i64 32\n  %st_sz = load i64, ptr %sts_p, align 1",
+        "  %sto_p = getelementptr inbounds i8, ptr %str_sh, i64 ${elf_field(pw, 16, 24)}\n  ${load_native_word_ir(pw, "%st_off", "%sto_p", 1)}",
+        "  %sts_p = getelementptr inbounds i8, ptr %str_sh, i64 ${elf_field(pw, 20, 32)}\n  ${load_native_word_ir(pw, "%st_sz", "%sts_p", 1)}",
         "  %sts_gt = icmp ugt i64 %st_sz, 0\n  %sto_le = icmp ule i64 %st_off, %fsz\n  %sto_rem = sub i64 %fsz, %st_off\n  %sts_le = icmp ule i64 %st_sz, %sto_rem",
         "  %st0 = and i1 %sts_gt, %sto_le\n  %st1 = and i1 %st0, %sts_le\n  br i1 %st1, label %elf_sym_disp, label %elf_sh_next",
         "elf_sym_disp:\n  %sym_ptr = getelementptr inbounds i8, ptr %ehdr, i64 %s_off\n  %str_ptr = getelementptr inbounds i8, ptr %ehdr, i64 %st_off",
@@ -302,11 +306,11 @@ priv fn push_sym_init_linux_elf_symtab(mut out: str) {
     ])
 }
 
-priv fn push_sym_init_linux(mut out: str, errno_fn: str) {
-    push_sym_init_linux_maps(mut out, errno_fn)
-    push_sym_init_linux_auxv(mut out)
-    push_sym_init_linux_elf_phdr(mut out)
-    push_sym_init_linux_elf_symtab(mut out)
+priv fn push_sym_init_linux(mut out: str, pw: PtrWidth, errno_fn: str) {
+    push_sym_init_linux_maps(mut out, pw, errno_fn)
+    push_sym_init_linux_auxv(mut out, pw)
+    push_sym_init_linux_elf_phdr(mut out, pw)
+    push_sym_init_linux_elf_symtab(mut out, pw)
 }
 
 priv fn push_sym_init_darwin(mut out: str, image: CrashImage) {
@@ -407,7 +411,7 @@ priv fn push_sym_init_darwin(mut out: str, image: CrashImage) {
     ])
 }
 
-priv fn push_sym_lookup(mut out: str, is_darwin: bool) {
+priv fn push_sym_lookup(mut out: str, pw: PtrWidth, is_darwin: bool) {
     push_ir_lines(mut out, [
         "  store i64 0, ptr %hit_len, align 8\n  %sok = load i1, ptr %sym_ok, align 1",
         "  br i1 %sok, label %lk_start, label %lk_done",
@@ -485,10 +489,10 @@ priv fn push_sym_lookup(mut out: str, is_darwin: bool) {
             "  %edone = icmp uge i64 %esi, %lcnt\n  br i1 %edone, label %lk_done, label %elk_body",
             "elk_body:\n  %e_mul = mul i64 %esi, %lent\n  %e_ep = getelementptr inbounds i8, ptr %ltab, i64 %e_mul",
             "  %e_nm32 = load i32, ptr %e_ep, align 1\n  %e_nm = zext i32 %e_nm32 to i64",
-            "  %e_ip = getelementptr inbounds i8, ptr %e_ep, i64 4\n  %e_info = load i8, ptr %e_ip, align 1",
-            "  %e_shp = getelementptr inbounds i8, ptr %e_ep, i64 6\n  %e_shx = load i16, ptr %e_shp, align 1",
-            "  %e_vp = getelementptr inbounds i8, ptr %e_ep, i64 8\n  %e_val = load i64, ptr %e_vp, align 1",
-            "  %e_szp = getelementptr inbounds i8, ptr %e_ep, i64 16\n  %e_sz = load i64, ptr %e_szp, align 1",
+            "  %e_ip = getelementptr inbounds i8, ptr %e_ep, i64 ${elf_field(pw, 12, 4)}\n  %e_info = load i8, ptr %e_ip, align 1",
+            "  %e_shp = getelementptr inbounds i8, ptr %e_ep, i64 ${elf_field(pw, 14, 6)}\n  %e_shx = load i16, ptr %e_shp, align 1",
+            "  %e_vp = getelementptr inbounds i8, ptr %e_ep, i64 ${elf_field(pw, 4, 8)}\n  ${load_native_word_ir(pw, "%e_val", "%e_vp", 1)}",
+            "  %e_szp = getelementptr inbounds i8, ptr %e_ep, i64 ${elf_field(pw, 8, 16)}\n  ${load_native_word_ir(pw, "%e_sz", "%e_szp", 1)}",
             "  %e_stt = and i8 %e_info, 15\n  %is_fn = icmp eq i8 %e_stt, 2",
             "  %sh_nz = icmp ne i16 %e_shx, 0\n  %sh_reg = icmp ult i16 %e_shx, -256",
             "  %sz_nz = icmp ugt i64 %e_sz, 0\n  %ge_v = icmp uge i64 %lrel, %e_val",
@@ -513,6 +517,7 @@ priv fn push_sym_lookup(mut out: str, is_darwin: bool) {
     push_blood_demangle_ir(mut out, prefix, "lk_done")
 }
 priv fn push_unwind_writer(mut out: str, link: str, target: LlvmTarget, layout: CrashTargetLayout, errno_fn: str, image: CrashImage) {
+    let pw = target_ptr_width(target)
     let is_darwin = target_is_darwin(target)
     // Zero-alloca wrapper so `BLOOD_BACKTRACE=0` (no alternate stack on software traps) never probes
     // the symbolizer frame at `-O0`; the `noinline` body keeps allocas in `entry:` for Apple Clang AArch64 SP alignment.
@@ -558,10 +563,10 @@ priv fn push_unwind_writer(mut out: str, link: str, target: LlvmTarget, layout: 
     out.push("  br label %hdr_nl\nhdr_nl:\n")
     push_buf_copy_cstr(mut out, "hnl", CRASH_NL)
     out.push("  br label %hdr_flush\nhdr_flush:\n")
-    push_buf_flush(mut out, "hdr", errno_fn)
-    push_unwind_collect(mut out, layout)
+    push_buf_flush(mut out, "hdr", errno_fn, pw)
+    push_unwind_collect(mut out, layout, pw)
     out.push("  %total_init = load i64, ptr %nf, align 8\n  %has_fr = icmp ne i64 %total_init, 0\n  br i1 %has_fr, label %sym_init, label %bt_hdr\nsym_init:\n")
-    if is_darwin { push_sym_init_darwin(mut out, image) } else { push_sym_init_linux(mut out, errno_fn) }
+    if is_darwin { push_sym_init_darwin(mut out, image) } else { push_sym_init_linux(mut out, pw, errno_fn) }
     out.push("bt_hdr:\n")
     push_buf_copy_cstr(mut out, "bt", CRASH_BT)
     push_ir_lines(mut out, [
@@ -570,12 +575,12 @@ priv fn push_unwind_writer(mut out: str, link: str, target: LlvmTarget, layout: 
         "  br i1 %pdone, label %pr_end, label %pr_chk\npr_chk:\n  %curp = load i64, ptr %pos, align 8",
         "  %high = icmp uge i64 %curp, 3584\n  br i1 %high, label %pr_fl, label %pr_body\npr_fl:",
     ])
-    push_buf_flush(mut out, "mid", errno_fn)
+    push_buf_flush(mut out, "mid", errno_fn, pw)
     out.push("  br label %pr_body\npr_body:\n")
     push_buf_copy_cstr(mut out, "fr", CRASH_FRM)
     push_buf_dec(mut out, "fi", "%pi")
     out.push("  %fpp = getelementptr inbounds i64, ptr %pcs, i64 %pi\n  %fpc = load i64, ptr %fpp, align 8\n")
-    push_sym_lookup(mut out, is_darwin)
+    push_sym_lookup(mut out, pw, is_darwin)
     out.push("  %hlen = load i64, ptr %hit_len, align 8\n  %has_nm = icmp ne i64 %hlen, 0\n  br i1 %has_nm, label %pr_named, label %pr_raw\npr_named:\n")
     push_buf_copy_cstr(mut out, "nsp", CRASH_SP)
     out.push("  %hptr = load ptr, ptr %hit_ptr, align 8\n")
@@ -597,12 +602,12 @@ priv fn push_unwind_writer(mut out: str, link: str, target: LlvmTarget, layout: 
     push_buf_dec(mut out, "rep", "%rep64")
     push_buf_copy_cstr(mut out, "rr", CRASH_REP_R)
     out.push("  br label %pr_next\npr_next:\n  %pi1 = add i64 %pi, 1\n  br label %pr_loop\npr_end:\n")
-    push_buf_flush(mut out, "end", errno_fn)
+    push_buf_flush(mut out, "end", errno_fn, pw)
     if !is_darwin {
         push_ir_lines(mut out, [
             "  %ma_end = load i64, ptr %map_addr, align 8\n  %ml_end = load i64, ptr %map_len, align 8",
             "  %has_map = icmp ne i64 %ma_end, 0\n  br i1 %has_map, label %do_unmap, label %ret_out",
-            "do_unmap:\n  %um_rc = call i32 @munmap(i64 %ma_end, i64 %ml_end)\n  br label %ret_out\nret_out:",
+            "do_unmap:\n  ${posix_unmap_ir(pw, "%um_rc", "%ma_end", "%ml_end")}\n  br label %ret_out\nret_out:",
         ])
     }
     out.push("  store i32 %entry_e0, ptr %entry_ep, align 4\n  ret void\n}\n\n")

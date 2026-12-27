@@ -29,6 +29,7 @@ pub struct std.sys.StatLayout {
     nlink_at: u64,
     nlink_shift: u64,
     nlink_mask: u64,
+    pub time32: bool = false,
     size_at: u64,
     blocks_at: u64,
     atime_at: u64,
@@ -84,7 +85,8 @@ pub fn std.sys.wasi_stat_layout() -> std.sys.StatLayout {
     std.sys.StatLayout { dev_mask: 0xffffffffffffffffu64, rdev_at: 5, rdev_mask: 0xffffffffffffffffu64, mode_at: 3, mode_shift: 0, nlink_at: 2, nlink_shift: 0, nlink_mask: 0xffffffffffffffffu64, size_at: 6, blocks_at: 8, atime_at: 9, mtime_at: 11, ctime_at: 13, ino_at: 1, uid_at: 3, uid_shift: 32, gid_at: 4, gid_shift: 0, flags_at: 0, flags_shift: 0, birth_at: Option.None }
 }
 
-/// Linux's `struct stat` in words, per CPU: both share `st_dev` (0), `st_ino` (8), `st_size`
+/// ARMv7 time32 packs st_ino at 12, st_size at 44, st_blocks at 52 and one word per time.
+/// Both LP64 Linux layouts share `st_dev` (0), `st_ino` (8), `st_size`
 /// (48), `st_blocks` (64), `st_atim` (72), `st_mtim` (88) and `st_ctim` (104); x86_64 puts 8B
 /// `st_nlink` at 16, 4B `st_mode` at 24 and 8B `st_rdev` at 40, whereas aarch64 puts 4B `st_mode`
 /// at 16, 4B `st_nlink` at 20 and 8B `st_rdev` at 32.
@@ -92,6 +94,7 @@ pub fn std.sys.linux_stat_layout(arch: std.os.CpuArch) -> std.sys.StatLayout {
     match arch {
         std.os.CpuArch.X86_64 => std.sys.StatLayout { dev_mask: 0xffffffffffffffffu64, rdev_at: 5, rdev_mask: 0xffffffffffffffffu64, mode_at: 3, mode_shift: 0, nlink_at: 2, nlink_shift: 0, nlink_mask: 0xffffffffffffffffu64, size_at: 6, blocks_at: 8, atime_at: 9, mtime_at: 11, ctime_at: 13, ino_at: 1, uid_at: 3, uid_shift: 32, gid_at: 4, gid_shift: 0, flags_at: 0, flags_shift: 0, birth_at: Option.None },
         std.os.CpuArch.Aarch64 => std.sys.StatLayout { dev_mask: 0xffffffffffffffffu64, rdev_at: 4, rdev_mask: 0xffffffffffffffffu64, mode_at: 2, mode_shift: 0, nlink_at: 2, nlink_shift: 32, nlink_mask: 0xffffffffu64, size_at: 6, blocks_at: 8, atime_at: 9, mtime_at: 11, ctime_at: 13, ino_at: 1, uid_at: 3, uid_shift: 0, gid_at: 3, gid_shift: 32, flags_at: 0, flags_shift: 0, birth_at: Option.None },
+        .Armv7 => std.sys.StatLayout { dev_mask: 0xffffffffffffffffu64, rdev_at: 4, rdev_mask: 0xffffffffffffffffu64, mode_at: 2, mode_shift: 0, nlink_at: 2, nlink_shift: 32, nlink_mask: 0xffffffffu64, time32: true, size_at: 5, blocks_at: 6, atime_at: 7, mtime_at: 8, ctime_at: 9, ino_at: 1, uid_at: 3, uid_shift: 0, gid_at: 3, gid_shift: 32, flags_at: 0, flags_shift: 0, birth_at: Option.None },
     }
 }
 
@@ -169,9 +172,10 @@ priv fn mode_of(st: std.sys.CStat, n: std.sys.StatLayout) -> u16 {
     (w & 65535).to_u64().to_u16()
 }
 
-/// The `st_size` of `st`: byte 96 on Darwin/Windows, byte 48 on Linux and WASM.
+/// The `st_size` of `st`: byte 96 on Darwin/Windows, byte 48 on LP64 Linux and WASM, byte 44 on ARMv7.
 pub fn std.sys.stat_size(st: std.sys.CStat) -> i64 {
-    st.words[std.sys.stat_layout().size_at]
+    let n = std.sys.stat_layout()
+    if n.time32 { st.words[n.size_at] >> 32 } else { st.words[n.size_at] }
 }
 
 /// A `CStat` with only `st_mode` and `st_size` set, at the build target's offsets: what a fake
@@ -186,7 +190,7 @@ pub fn std.sys.stat_of(mode: u16, size: i64) -> std.sys.CStat {
 pub fn std.sys.put_stat(mut words: [i64; 18], mode: i64, size: i64) {
     let n: std.sys.StatLayout = std.sys.stat_layout();
     words[n.mode_at] = mode << n.mode_shift;
-    words[n.size_at] = size;
+    words[n.size_at] = if n.time32 { size << 32 } else { size }
 }
 
 /// Decodes a `wasi-libc` `struct timespec` starting at word `at`: `tv_sec` (`i64`) at `at` and
@@ -200,6 +204,8 @@ pub fn std.sys.stat_timespec_wasi(st: std.sys.CStat, at: u64) -> std.os.Timespec
 fn stat_timespec_at(st: std.sys.CStat, at: u64) -> std.os.Timespec {
     if std.os.target() is .Wasm {
         std.sys.stat_timespec_wasi(st, at)
+    } else if std.sys.stat_layout().time32 {
+        std.os.Timespec { sec: st.words[at].to_i32().to_i64(), nsec: st.words[at] >> 32 }
     } else {
         std.os.Timespec { sec: st.words[at], nsec: st.words[at + 1] }
     }
@@ -270,7 +276,7 @@ pub fn std.sys.stat_birth(st: std.sys.CStat) -> Option<std.os.Timespec> {
 fn stat_number(st: std.sys.CStat) -> std.sys.FileId {
     if std.os.windows() { return std.sys.win_stat_number(st) }
     let n = std.sys.stat_layout()
-    std.sys.FileId { dev: st.words[0].to_u64() & n.dev_mask, low: st.words[n.ino_at].to_u64() }
+    std.sys.FileId { dev: st.words[0].to_u64() & n.dev_mask, low: if n.time32 { st.words[n.ino_at].to_u64() >> 32 } else { st.words[n.ino_at].to_u64() } }
 }
 
 /// POSIX st_dev or the full 64-bit Windows volume serial.
@@ -293,9 +299,10 @@ pub fn std.sys.stat_nlink(st: std.sys.CStat) -> u64 {
     (st.words[n.nlink_at].to_u64() >> n.nlink_shift) & n.nlink_mask
 }
 
-/// The `st_blocks` (512-byte blocks) of `st`: byte 104 on Darwin/Windows, byte 64 on Linux and WASM.
+/// The `st_blocks` (512-byte blocks) of `st`: byte 104 on Darwin/Windows, byte 64 on LP64 Linux and WASM, byte 52 on ARMv7.
 pub fn std.sys.stat_blocks(st: std.sys.CStat) -> i64 {
-    st.words[std.sys.stat_layout().blocks_at]
+    let n = std.sys.stat_layout()
+    if n.time32 { st.words[n.blocks_at] >> 32 } else { st.words[n.blocks_at] }
 }
 
 /// The `st_flags` of `st`: `u32` at byte 116 on Darwin, `0` on Linux and WASM.
@@ -329,7 +336,7 @@ priv fn timespec_to_ns_sat(sec: i64, nsec: i64) -> i64 {
 /// onto `std.sys.Stat`, so a path and the descriptor open on it say the same thing.
 pub fn std.sys.stat_meta(st: std.sys.CStat) -> std.sys.Stat {
     let n: std.sys.StatLayout = std.sys.stat_layout();
-    let size: i64 = st.words[n.size_at];
+    let size = std.sys.stat_size(st)
     let mode: u16 = mode_of(st, n);
     let id = stat_number(st)
     let mtime: std.os.Timespec = stat_timespec_at(st, n.mtime_at)

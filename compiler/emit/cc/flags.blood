@@ -41,7 +41,7 @@ priv fn emit_cc_cpu_flag_for(target: str, cpu_override: str) -> Option<str> {
         if ov == "" { return spec.default_cpu_flag() }
         return match spec.arch() {
             .X86_64 => .Some("-march=$ov"),
-            .Aarch64 => .Some("-mcpu=$ov"),
+            .Aarch64 | .Armv7 => .Some("-mcpu=$ov"),
             .Wasm32 => .Some("-m$ov"),
         }
     }
@@ -133,6 +133,10 @@ priv fn cc_identity_for_target(cc: CcIdentity, target: blood.drive_core.Target) 
             i += 1u64
         }
     }
+    if target.arch() is .Armv7 {
+        if emit_cc_cpu_flag_for(target.triple(), "") is .Some(cpu) { flags.push(cpu) }
+        for f in ARMV7_ABI_FLAGS { flags.push(f.clone()) }
+    }
     for f in target_forward_flags(target.profile()) {
         if !native_flags_has_option(flags, f) { flags.push(f.clone()) }
     }
@@ -164,6 +168,9 @@ priv fn target_forward_flags(p: compiler.TargetProfile) -> Vec<str> {
     out
 }
 
+/// Hard-float C ABI shared by LLVM IR objects and native C dependencies.
+priv const ARMV7_ABI_FLAGS: [str; 2] = ["-mfpu=neon-vfpv3", "-mfloat-abi=hard"]
+
 /// Baseline WebAssembly target features pinned explicitly so older distro toolchains never drift.
 priv const WASM_BASE_FEATURE_FLAGS: [str; 4] = ["-mbulk-memory", "-mmutable-globals", "-msign-ext", "-mnontrapping-fptoint"]
 
@@ -191,7 +198,7 @@ priv fn emit_cc_cpu_flags(target: str, resolved: ResolvedCpu, mut out: Vec<str>)
                     let is_gen = is_none || std.text.eq_ignore_ascii_case(cpu, "generic")
                     out.push(if is_gen { "-march=x86-64" } else { "-march=$cpu" })
                 }
-                .Aarch64 => out.push(if is_none { "-mcpu=generic" } else { "-mcpu=$cpu" }),
+                .Aarch64 | .Armv7 => out.push(if is_none { "-mcpu=generic" } else { "-mcpu=$cpu" }),
                 .Wasm32 => return,
             }
             for feat: str in spec.features {
@@ -234,6 +241,9 @@ priv fn emit_cc_flags_for_resolved(purpose: blood.drive_core.EmitPurpose, target
             emit_cc_cpu_flags(target, resolved, mut v)
             v
         }
+    }
+    if cc_parsed_target(target) is .Some(pt) && pt.arch() is .Armv7 {
+        for f in ARMV7_ABI_FLAGS { out.push(f.clone()) }
     }
     if wasm {
         for wf in WASM_BASE_FEATURE_FLAGS {

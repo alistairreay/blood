@@ -83,7 +83,7 @@ priv fn linux_sigaction_encode(
     act: Option<std.os.LinuxSigaction>,
 ) -> Option<std.os.LinuxSigaction> {
     match act {
-        .Some(want) => .Some(if bionic { to_bionic_sigaction(want) } else { want }),
+        .Some(want) => .Some(if rt_ptr_bytes() == 4 { armv7_sigaction_pack(want) } else if bionic { to_bionic_sigaction(want) } else { want }),
         .None => .None,
     }
 }
@@ -95,6 +95,7 @@ priv fn linux_sigaction_decode(
     bionic: bool,
     raw: std.os.LinuxSigaction,
 ) -> std.os.LinuxSigaction {
+    if rt_ptr_bytes() == 4 { return armv7_sigaction_unpack(raw) }
     if bionic { from_bionic_sigaction(raw) } else { raw }
 }
 
@@ -103,6 +104,7 @@ priv fn linux_sigaction_decode(
 @inline
 @overflow(wrap)
 priv fn linux_sigaction_abi_tag(probe: std.os.LinuxSigaction) -> u32 {
+    if rt_ptr_bytes() == 4 { return LINUX_SA_ABI_GLIBC }
     if probe.flags == LINUX_SA_PROBE_SENTINEL { LINUX_SA_ABI_BIONIC } else { LINUX_SA_ABI_GLIBC }
 }
 
@@ -242,4 +244,41 @@ priv fn std.fork_sigaction(
 ) -> i32 {
     if !std.os.linux() { return -1 }
     provide { LinuxSigactionSys } { linux_sigaction(signo, act, mut old) }
+}
+
+/// Pack the logical sigaction into the first 140 bytes of its aligned storage.
+/// The mask begins four bytes into word zero. Flags and restorer occupy bytes
+/// 132 and 136 respectively. These pure conversions must stay signal-safe.
+@inline(always)
+@overflow(wrap)
+priv fn armv7_sigaction_pack(act: std.os.LinuxSigaction) -> std.os.LinuxSigaction {
+    let mask: [u64; 16] = [0; 16]
+    for i in 0u64..15u64 {
+        mask[i] = (act.mask[i] >> 32) | (act.mask[i + 1] << 32)
+    }
+    mask[15] = (act.mask[15] >> 32) | (act.flags.to_u32().to_u64() << 32)
+    std.os.LinuxSigaction {
+        handler: (act.handler & 0xffff_ffffu64) | (act.mask[0] << 32),
+        mask,
+        flags: act.restorer.to_u32().to_i32(),
+        pad: 0,
+        restorer: 0,
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn armv7_sigaction_unpack(raw: std.os.LinuxSigaction) -> std.os.LinuxSigaction {
+    let mask: [u64; 16] = [0; 16]
+    mask[0] = (raw.handler >> 32) | (raw.mask[0] << 32)
+    for i in 1u64..16u64 {
+        mask[i] = (raw.mask[i - 1] >> 32) | (raw.mask[i] << 32)
+    }
+    std.os.LinuxSigaction {
+        handler: raw.handler & 0xffff_ffffu64,
+        mask,
+        flags: (raw.mask[15] >> 32).to_u32().to_i32(),
+        pad: 0,
+        restorer: raw.flags.to_u32().to_u64(),
+    }
 }

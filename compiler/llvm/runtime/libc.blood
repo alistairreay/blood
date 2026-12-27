@@ -94,7 +94,7 @@ pub fn is_linux_only(symbol: str) -> bool {
 
 /// Target-aware C ABI integer extension attribute for an outgoing scalar `s` (arguments passed to
 /// foreign code and returns from `@export`/`@c_fn` or callbacks), projected from `TARGET_PROFILES`:
-/// Darwin, x86-64 System V (`X86_64Linux`), and WebAssembly (`Wasm32Unknown`, `Wasm32Wasi`) keep
+/// ARMv7, Darwin, x86-64 System V (`X86_64Linux`), and WebAssembly (`Wasm32Unknown`, `Wasm32Wasi`) keep
 /// `llvm_scalar_row(s).c_ext` (`signext`/`zeroext`); standard AAPCS64 (`Aarch64Linux`,
 /// `Aarch64Android`, `Aarch64Windows`) and Win64 (`X86_64Windows`) emit none.
 pub fn c_extension_for(t: LlvmTarget, s: BirScalar) -> str {
@@ -316,3 +316,48 @@ pub fn argv_helper_rows(ptr: PtrWidth) -> Vec<EmitRow> {
     [text_def_row("@__blood_argv_valid", valid, true), text_def_row("@__blood_argv_copy", copy, true)]
 }
 
+/// Handwritten runtime IR keeps addresses and byte counts in i64 between libc calls.
+/// Callers bound mapping lengths before narrowing. MAP_FAILED is the only pointer
+/// whose high half must be filled with ones on the way back.
+priv fn posix_map_ir(pw: PtrWidth, dst: str, bytes: str, prot: i32, flags: i32, fd: str) -> str {
+    if pw is .B32 {
+        "${dst}_len = trunc i64 $bytes to i32\n  ${dst}_ptr = call ptr @mmap(ptr null, i32 ${dst}_len, i32 $prot, i32 $flags, i32 $fd, i32 0)\n  ${dst}_raw = ptrtoint ptr ${dst}_ptr to i64\n  ${dst}_failed = icmp eq i64 ${dst}_raw, 4294967295\n  $dst = select i1 ${dst}_failed, i64 -1, i64 ${dst}_raw"
+    } else {
+        "$dst = call i64 @mmap(i64 0, i64 $bytes, i32 $prot, i32 $flags, i32 $fd, i64 0)"
+    }
+}
+
+priv fn posix_unmap_ir(pw: PtrWidth, dst: str, addr: str, bytes: str) -> str {
+    if pw is .B32 {
+        "${dst}_ptr = inttoptr i64 $addr to ptr\n  ${dst}_len = trunc i64 $bytes to i32\n  $dst = call i32 @munmap(ptr ${dst}_ptr, i32 ${dst}_len)"
+    } else {
+        "$dst = call i32 @munmap(i64 $addr, i64 $bytes)"
+    }
+}
+
+priv struct PosixWrite { fd: str, buf: str, count: str }
+
+priv fn posix_write_ir(pw: PtrWidth, dst: str, op: PosixWrite) -> str {
+    let PosixWrite { fd, buf, count } = op
+    if pw is .B32 {
+        "${dst}_len = trunc i64 $count to i32\n  ${dst}_n = call i32 @write(i32 $fd, ptr $buf, i32 ${dst}_len)\n  $dst = sext i32 ${dst}_n to i64"
+    } else {
+        "$dst = call i64 @write(i32 $fd, ptr $buf, i64 $count)"
+    }
+}
+
+priv fn linux_auxval_ir(pw: PtrWidth, dst: str, key: u64) -> str {
+    if pw is .B32 {
+        "${dst}_word = call i32 @getauxval(i32 $key)\n  $dst = zext i32 ${dst}_word to i64"
+    } else {
+        "$dst = call i64 @getauxval(i64 $key)"
+    }
+}
+
+priv fn load_native_word_ir(pw: PtrWidth, dst: str, addr: str, align: u64) -> str {
+    if pw is .B32 {
+        "${dst}_word = load i32, ptr $addr, align $align\n  $dst = zext i32 ${dst}_word to i64"
+    } else {
+        "$dst = load i64, ptr $addr, align $align"
+    }
+}

@@ -177,13 +177,13 @@ priv fn ar_push_deplibs_checked(
     .Ok(())
 }
 
-/// Append the names an ELF64 object, or an `ar` archive of them, declares. For in-memory buffers
+/// Append the names an ELF object, or an `ar` archive of them, declares. For in-memory buffers
 /// `binfmt` owns every header, section-table and archive-header walk; on real disks
 /// `elf64_deplibs_from_system_fd` streams the same checks via `read_at`.
 priv fn elf64_push_deplibs_obj_checked(
     bytes: [u8], mut out: Vec<str>, mut seen: Set<str>,
 ) -> Result<(), str> {
-    let .Some(file) = binfmt.parse_elf64(bytes) else {
+    let .Some(file) = binfmt.parse_elf_headers(bytes) else {
         if has_elf_magic(bytes) { return .Err("malformed or unsupported ELF header") }
         return .Ok(())
     }
@@ -354,7 +354,7 @@ priv enum StrtabMode {
     PerSection
 }
 
-/// Bounds and active lookup strategy for one ELF64 object's `.shstrtab` inside `fd`.
+/// Bounds and active lookup strategy for one ELF object's `.shstrtab` inside `fd`.
 priv struct StrtabReader {
     priv base: u64
     priv len: u64
@@ -436,7 +436,7 @@ priv fn elf64_fd_strtab_is_blood_deplibs(
     }
 }
 
-/// Inspect one ELF64 image at `[base, base + len)` inside `fd` by reading only its 64-byte header,
+/// Inspect one ELF image at `[base, base + len)` inside `fd` by reading only its header,
 /// section header table (in bounded chunks), `.shstrtab` (cached up to `ELF_DEPLIBS_SHDR_CHUNK`,
 /// otherwise probed lazily up to the `ELF_DEPLIBS_PROBES_PER_CHUNK` budget and streamed once in
 /// overlapping chunks when more sections remain), and any `SHT_LLVM_DEPENDENT_LIBRARIES` or
@@ -455,17 +455,17 @@ priv fn elf64_push_deplibs_fd_obj(
     if !elf_deplibs_read_exact(fd, base, probe_len, mut scratch) { return .Io }
     let hv = scratch.view_of()
     if !has_elf_magic(hv) { return .Ok }
-    if len < 64u64 || hv[4] != binfmt.ELF_CLASS64 || hv[5] != binfmt.ELF_DATA_2LSB || hv[6] != binfmt.ELF_VERSION_CURRENT {
-        return elf_fd_bad_hdr()
-    }
-    let e_type = std.bytes.load_u16_le(hv, 16u64)
-    let e_phoff = std.bytes.load_u64_le(hv, 32u64)
-    let e_shoff = std.bytes.load_u64_le(hv, 40u64)
-    let e_phentsize = std.bytes.load_u16_le(hv, 54u64).to_u64()
-    let e_phnum = std.bytes.load_u16_le(hv, 56u64)
-    let e_shentsize = std.bytes.load_u16_le(hv, 58u64).to_u64()
-    let e_shnum = std.bytes.load_u16_le(hv, 60u64).to_u64()
-    let e_shstrndx_raw = std.bytes.load_u16_le(hv, 62u64)
+    let .Some(ehdr) = binfmt.read_elf_header(hv) else { return elf_fd_bad_hdr() }
+    let elf32 = hv[4] == binfmt.ELF_CLASS32
+    let sh_bytes = binfmt.elf_shdr_bytes(elf32)
+    let e_type = ehdr.e_type
+    let e_phoff = ehdr.e_phoff
+    let e_shoff = ehdr.e_shoff
+    let e_phentsize = ehdr.e_phentsize.to_u64()
+    let e_phnum = ehdr.e_phnum
+    let e_shentsize = ehdr.e_shentsize.to_u64()
+    let e_shnum = ehdr.e_shnum
+    let e_shstrndx_raw = ehdr.e_shstrndx
     if e_shnum > 0u64 && e_shoff == 0u64 { return elf_fd_bad_hdr() }
     if e_phnum > 0u16 && e_phoff == 0u64 { return elf_fd_bad_hdr() }
 
@@ -473,15 +473,15 @@ priv fn elf64_push_deplibs_fd_obj(
     let sh0_info = 0u64
     let sh0_link = 0u64
     if e_shoff != 0u64 {
-        if e_shentsize < 64u64 || e_shoff > len || e_shentsize > len - e_shoff {
+        if e_shentsize < sh_bytes || e_shoff > len || e_shentsize > len - e_shoff {
             return elf_fd_bad_hdr()
         }
         let room = (len - e_shoff) / e_shentsize
         let init_count = if e_shnum == 0u64 { 1u64 } else { e_shnum }
         if init_count > room { return elf_fd_bad_hdr() }
-        if e_shnum == 0u64 || e_phnum == binfmt.SHN_XINDEX || e_shstrndx_raw == binfmt.SHN_XINDEX {
-            if !elf_deplibs_read_exact(fd, base + e_shoff, 64u64, mut scratch) { return .Io }
-            let .Some(s0) = binfmt.read_shdr(scratch.view_of(), 0u64) else {
+        if e_shnum == 0u64 || e_phnum == binfmt.SHN_XINDEX || e_shstrndx_raw == binfmt.SHN_XINDEX.to_u64() {
+            if !elf_deplibs_read_exact(fd, base + e_shoff, sh_bytes, mut scratch) { return .Io }
+            let .Some(s0) = binfmt.read_shdr(scratch.view_of(), 0u64, elf32) else {
                 return elf_fd_bad_hdr()
             }
             sh0_info = s0.sh_info.to_u64()
@@ -495,7 +495,7 @@ priv fn elf64_push_deplibs_fd_obj(
         }
     }
     if e_phoff != 0u64 {
-        if e_phentsize < 56u64 { return elf_fd_bad_hdr() }
+        if e_phentsize < binfmt.elf_phdr_bytes(elf32) { return elf_fd_bad_hdr() }
         let pcount = if e_phnum == binfmt.SHN_XINDEX {
             if sh_count == 0u64 { return elf_fd_bad_hdr() }
             sh0_info
@@ -508,10 +508,10 @@ priv fn elf64_push_deplibs_fd_obj(
 
     let shstrndx = if e_type != binfmt.ET_REL {
         0u64
-    } else if e_shstrndx_raw == binfmt.SHN_XINDEX {
+    } else if e_shstrndx_raw == binfmt.SHN_XINDEX.to_u64() {
         sh0_link
     } else {
-        e_shstrndx_raw.to_u64()
+        e_shstrndx_raw
     }
     let strtab = StrtabReader { base: 0u64, len: 0u64, mode: .Absent }
     strtab_buf.clear()
@@ -519,10 +519,10 @@ priv fn elf64_push_deplibs_fd_obj(
         if shstrndx >= sh_count {
             return .Msg { text: "malformed ELF section-header string table" }
         }
-        if !elf_deplibs_read_exact(fd, base + e_shoff + shstrndx * e_shentsize, 64u64, mut scratch) {
+        if !elf_deplibs_read_exact(fd, base + e_shoff + shstrndx * e_shentsize, sh_bytes, mut scratch) {
             return .Io
         }
-        let .Some(st) = binfmt.read_shdr(scratch.view_of(), 0u64) else {
+        let .Some(st) = binfmt.read_shdr(scratch.view_of(), 0u64, elf32) else {
             return elf_fd_bad_hdr()
         }
         if elf64_check_shstrtab_hdr(st, len) is .Err(err) {
@@ -563,14 +563,14 @@ priv fn elf64_push_deplibs_fd_obj(
     let idx = 0u64
     while idx < sh_count {
         let take = std.num.min<u64>(sh_count - idx, per_batch)
-        // Read only up through the 64-byte `Elf64_Shdr` prefix of the final entry in the batch so
+        // Read only up through the section header prefix of the final entry in the batch so
         // an oversized `e_shentsize` cannot push the allocation past `ELF_DEPLIBS_SHDR_CHUNK`.
-        let batch_bytes = (take - 1u64) * e_shentsize + 64u64
+        let batch_bytes = (take - 1u64) * e_shentsize + sh_bytes
         let batch_off = base + e_shoff + idx * e_shentsize
         if !elf_deplibs_read_exact(fd, batch_off, batch_bytes, mut scratch) { return .Io }
         let sv = scratch.view_of()
         for j in 0u64..take {
-            let .Some(sh) = binfmt.read_shdr(sv, j * e_shentsize) else {
+            let .Some(sh) = binfmt.read_shdr(sv, j * e_shentsize, elf32) else {
                 return elf_fd_bad_hdr()
             }
             let is_deplibs = if sh.sh_type == binfmt.SHT_LLVM_DEPENDENT_LIBRARIES {
@@ -840,7 +840,7 @@ priv fn link_order_deplibs(inputs: LinkInputs, deplibs: Vec<str>) -> LinkInputs 
     LinkInputs { libs, ..inputs.clone() }
 }
 
-/// Scan the link's deduplicated ELF64 objects once for `SHT_LLVM_DEPENDENT_LIBRARIES` and `.blood.deplibs`, refuse
+/// Scan the link's deduplicated ELF objects once for `SHT_LLVM_DEPENDENT_LIBRARIES` and `.blood.deplibs`, refuse
 /// any entry not declared in `inputs.libs`, and materialize referenced `optional=<lib>` entries.
 priv fn link_inputs_scan_elf_deplibs(plan: LinkPlan, inputs: LinkInputs, mut disk: Disk) -> (LinkInputs, Vec<str>) fails { LinkFault } {
     let deplibs: Vec<str> = []

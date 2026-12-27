@@ -2436,7 +2436,7 @@ test "Windows COFF flag keys compiler identity, keeps backing eligible, and zero
             match blood.drive_core.physical_host_target().arch() {
                 .X86_64 => ("x86_64-pc-windows-msvc", 0x64, 0x86)
                 .Aarch64 => ("aarch64-pc-windows-msvc", 0x64, 0xaa)
-                .Wasm32 => return
+                .Armv7 | .Wasm32 => return
             }
         let cc_path = blood.drive_core.cc_program()
         if !blood.drive_core.link_cc_is_clang(cc_path) { return }
@@ -9413,4 +9413,13 @@ test "emit_cc_clang_identity_with rejects explicit LTO/PGO on non-Clang driver b
         let ok_pgo = emit_cc_clang_identity_with(clang_named, target, rel, exe, blood.drive_core.BuildKnobs { pgo: .Some(.Generate { dir: "" }) })?
         assert ok_pgo.flags.contains("-fprofile-generate")
     }
+}
+
+test "linux-armv7 selects Cortex-A9 hard float without AArch64 features" {
+    let triple = "armv7-unknown-linux-gnueabihf"
+    let flags = emit_cc_flags_for_cpu(.Release, triple, "", .Off)
+    assert flags.contains("-mcpu=cortex-a9")
+    assert flags.contains("-mfpu=neon-vfpv3") && flags.contains("-mfloat-abi=hard")
+    let opts = emit_llvm_options(CcIdentity { version: "clang", target: triple, flags })
+    assert opts.elf && opts.cpu == "cortex-a9" && opts.features == ""
 }

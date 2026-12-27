@@ -45,6 +45,7 @@ priv const TE_OFF_CPU_ARCH: u64 = 120u64;
 priv const TE_ARCH_UNKNOWN: u32 = 0u32;
 priv const TE_ARCH_X86_64: u32 = 1u32;
 priv const TE_ARCH_AARCH64: u32 = 2u32;
+priv const TE_ARCH_ARMV7: u32 = 3u32;
 
 // Lines 2..5 (128..320): seqlock-protected owned fd identities (each OwnedFdId is 48 bytes).
 priv const TE_OFF_OWNED_SEQ: u64 = 128u64;
@@ -306,7 +307,7 @@ priv fn te_slice_eq_str(bytes: [u8], off: u64, len: u64, expected: str) -> bool 
 }
 
 /// Parses a NUL-terminated (or full-slice) `utsname.machine` byte span into `TE_ARCH_X86_64`,
-/// `TE_ARCH_AARCH64`, or `TE_ARCH_UNKNOWN` (exact match, never prefix-only, never defaulting to
+/// `TE_ARCH_AARCH64`, `TE_ARCH_ARMV7`, or `TE_ARCH_UNKNOWN` (exact match, never prefix-only, never defaulting to
 /// `x86_64`).
 @overflow(wrap)
 priv fn te_parse_machine_bytes(bytes: [u8], off: u64, cap: u64) -> u32 {
@@ -319,6 +320,8 @@ priv fn te_parse_machine_bytes(bytes: [u8], off: u64, cap: u64) -> u32 {
     } else if te_slice_eq_str(bytes, off, len, std.os.MACHINE_AARCH64[0])
         || te_slice_eq_str(bytes, off, len, std.os.MACHINE_AARCH64[1]) {
         TE_ARCH_AARCH64
+    } else if te_slice_eq_str(bytes, off, len, "armv7l") || te_slice_eq_str(bytes, off, len, "armv8l") {
+        TE_ARCH_ARMV7
     } else {
         TE_ARCH_UNKNOWN
     }
@@ -351,6 +354,8 @@ priv fn te_uc_mask_for(target_os: u8, arch: u32) -> (u32, u32) {
             (40u32, 128u32)
         } else if arch == TE_ARCH_X86_64 {
             (296u32, 128u32)
+        } else if arch == TE_ARCH_ARMV7 {
+            (104u32, 128u32)
         } else {
             (0u32, 0u32)
         }
@@ -599,9 +604,9 @@ priv fn te_decode_stat_id(target_os: u8, arch: u32, words: [i64; 18]) -> TeFdSta
             let rdev: u64 = words[5].to_u64()
             return TeFdStatId { dev, ino, rdev, fmt: (mode & TE_S_IFMT).to_u64(), ptyno: 0u32, has_ptyno: 0u32, ok: 1u32 }
         }
-        if arch == TE_ARCH_AARCH64 {
+        if arch == TE_ARCH_AARCH64 || arch == TE_ARCH_ARMV7 {
             let dev: u64 = w0
-            let ino: u64 = words[1].to_u64()
+            let ino = if arch == TE_ARCH_ARMV7 { words[1].to_u64() >> 32 } else { words[1].to_u64() }
             let mode: u16 = (words[2].to_u64() & 0xffffu64).to_u16()
             let rdev: u64 = words[4].to_u64()
             return TeFdStatId { dev, ino, rdev, fmt: (mode & TE_S_IFMT).to_u64(), ptyno: 0u32, has_ptyno: 0u32, ok: 1u32 }

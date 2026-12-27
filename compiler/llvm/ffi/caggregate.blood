@@ -55,6 +55,7 @@ pub fn c_aggregate_abi_with(m: BirModule, mut memo: EmitMemo, abi: CAbi, def: u3
     }
     let tname = c_agg_type_name(m, mut memo, def)?
     match abi {
+        .Aapcs32Vfp => aapcs32_agg(tname, l)
         CAbi.Aapcs64 => aapcs_agg(m, mut memo.abi, def, l, hfa, aapcs_align)
         CAbi.SysV64 => sysv_agg(m, mut memo.abi, def, tname, l)
         CAbi.Win64 => win64_agg(l)
@@ -68,6 +69,15 @@ pub fn c_aggregate_abi_with(m: BirModule, mut memo: EmitMemo, abi: CAbi, def: u3
 priv fn byval_agg(tname: str, l: TypeLayout, floor: u64) -> CAgg {
     let arg_align: u64 = if l.align < floor { floor } else { l.align }
     CAgg { pass: CPass.ByVal, ty: "ptr", ret: "ptr", arg: "ptr byval($tname) align ${arg_align}", size: l.size, align: l.align, regs: 0, arg_align }
+}
+
+/// Base integer records. Larger results use sret. Full VFP homogeneous
+/// aggregate classification is separate from scalar hard-float calls.
+priv fn aapcs32_agg(tname: str, l: TypeLayout) -> CAgg {
+    if l.size == 0 { return zero_sized_agg(l) }
+    if l.size > 4 { return byval_agg(tname, l, 4) }
+    let ty = "i${l.size * 8}"
+    CAgg { pass: .Scalar, ty: ty.clone(), ret: ty.clone(), arg: ty, size: l.size, align: l.align, regs: l.size }
 }
 
 /// WebAssembly basic C ABI (`clang/lib/CodeGen/Targets/WebAssembly.cpp`): empty records cross as

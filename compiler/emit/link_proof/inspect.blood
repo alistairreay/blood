@@ -475,12 +475,12 @@ priv fn lp_inspect_coff_archive_strict(
     true
 }
 
-/// Strict ELF64 `.deplibs` extraction for `prove_native_inputs`: refuses LLVM bitcode and
-/// non-ELF64 or malformed images, and delegates `SHT_LLVM_DEPENDENT_LIBRARIES` parsing and entry
+/// Strict ELF `.deplibs` extraction for `prove_native_inputs`: refuses LLVM bitcode and
+/// non-ELF or malformed images, and delegates `SHT_LLVM_DEPENDENT_LIBRARIES` parsing and entry
 /// validation to [[blood.drive_core.push_elf64_file_deplibs]].
 priv fn lp_push_elf64_file_deplibs_strict(bytes: [u8], mut out: Vec<str>, mut seen: Set<str>) -> bool {
     if lp_is_llvm_bitcode(bytes) { return false }
-    let .Some(file) = binfmt.parse_elf64(bytes) else { return false }
+    let .Some(file) = binfmt.parse_elf_headers(bytes) else { return false }
     blood.drive_core.push_elf64_file_deplibs(mut out, mut seen, bytes, file) is .Ok
 }
 
@@ -706,7 +706,7 @@ priv fn elf_is_init_section_name(name: str) -> bool {
 
 priv fn elf64_init_sections(bytes: [u8]) -> ObjectInitSections {
     if lp_is_llvm_bitcode(bytes) { return .Unknown }
-    let .Some(file) = binfmt.parse_elf64(bytes) else { return .Unknown }
+    let .Some(file) = binfmt.parse_elf_headers(bytes) else { return .Unknown }
     if file.shdrs.len() == 0 { return .Unknown }
     let si = file.ehdr.e_shstrndx
     let strtab_ok = if si > 0 && si < file.shdrs.len() {

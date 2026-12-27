@@ -379,10 +379,11 @@ priv struct DarwinLdProbeResult {
     priv config: ClangConfigProbe
 }
 
-/// Expected little-endian ELF64 `e_machine` for a GNU/LLD `-m` emulation token.
+/// Expected little-endian ELF `e_machine` for a GNU/LLD `-m` emulation token.
 priv fn elf_emulation_machine(emul: str) -> Option<u16> {
     match emul {
         "elf_x86_64" => .Some(binfmt.EM_X86_64)
+        "armelf_linux_eabi" => .Some(binfmt.EM_ARM)
         "aarch64linux" | "aarch64elf" => .Some(binfmt.EM_AARCH64)
         _ => .None
     }
@@ -450,7 +451,7 @@ priv fn elf_shape_emul_scan(
 }
 
 /// Whether `path` exists as a regular file (following symlinks) and, when it begins with ELF
-/// magic, is a 64-bit little-endian ELF file matching `want_machine`. Non-ELF regular files
+/// magic, has the little-endian ELF class and machine matching `want_machine`. Non-ELF regular files
 /// (archives, GNU `ld` linker scripts, or empty stubs) remain accepted so tail entries like
 /// `libgcc.a` and `libc.so` scripts pass through.
 priv fn elf_lld_obj_matches_machine(
@@ -469,7 +470,7 @@ priv fn elf_lld_obj_matches_machine(
         if !elf_deplibs_read_exact(fd, 0, read_len, mut buf) { return false }
         let hv = buf.view_of()
         if !has_elf_magic(hv) { return true }
-        elf64_le_machine_matches(hv, want)
+        if want == binfmt.EM_ARM { elf32_le_machine_matches(hv, want) } else { elf64_le_machine_matches(hv, want) }
     }
 }
 

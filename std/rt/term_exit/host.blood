@@ -724,7 +724,7 @@ priv fn th_wait_poll(fd: i32, extra_fd: i32, want_wake: i32, want_user: i32, ns:
         let ts: Option<std.os.Timespec> = if ns < 0i64 {
             Option.None
         } else {
-            Option.Some(std.os.Timespec { sec: ns / TH_NS_PER_SEC, nsec: ns % TH_NS_PER_SEC })
+            Option.Some(wait_timespec(ns / TH_NS_PER_SEC, ns % TH_NS_PER_SEC))
         }
         provide { TermHostLinuxSys } {
             try {

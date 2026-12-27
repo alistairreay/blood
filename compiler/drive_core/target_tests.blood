@@ -1,5 +1,5 @@
 /// Tests for `target.blood`: projection parity with `compiler/codegen/target_profile.blood` across
-/// all eighteen `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
+/// all nineteen `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
 /// round-trips, negative parsing refusals, and platform-specific manifest native inputs.
 namespace blood.drive_core;
 
@@ -74,6 +74,7 @@ priv fn target_test_cases() -> Vec<TargetSpecCase> {
             triple: "arm64-apple-watchos10.4-simulator",
         },
         TargetSpecCase { target: ANDROID_ARM64, llvm_target: compiler.LlvmTarget.Aarch64Android, arch: compiler.TargetArch.Aarch64, os: compiler.TargetOsKind.Android, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Android, short: "android-arm64", triple: "aarch64-unknown-linux-android28" },
+        TargetSpecCase { target: LINUX_ARMV7, llvm_target: .Armv7Linux, arch: .Armv7, os: .Linux, obj_format: .Elf, env: .Gnu, short: "linux-armv7", triple: "armv7-unknown-linux-gnueabihf" },
     ]
 }
 
@@ -112,6 +113,15 @@ priv fn target_test_parses(text: str) -> bool {
         true
     } catch {
         TargetInvalid.Unrecognized { .. } => false,
+    }
+}
+
+test "ARMv7 accepts hard-float GNU triples only" {
+    for name in ["linux-armv7", "armv7-unknown-linux-gnueabihf", "armv7a-unknown-linux-gnueabihf", "armv7l-linux-gnueabihf", "armv7-debian-linux-gnueabihf"] {
+        assert Target.parse(name)? == LINUX_ARMV7
+    }
+    for name in ["armv7-unknown-linux-musl", "armv7-linux-gnueabi", "armv7-linux-gnu", "aarch64-linux-gnueabihf"] {
+        assert !target_test_parses(name)
     }
 }
 
@@ -469,7 +479,7 @@ test "invalid names, bare architectures and unsupported combinations fail Target
     }
 }
 
-test "all twenty canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
+test "all twenty-one canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
     let a: Target = Target.parse("macos-arm64")?
     let b: Target = Target.parse("aarch64-apple-darwin")?
     assert a == b
@@ -481,7 +491,7 @@ test "all twenty canonical targets differ in equality, ordering, hash, Show, tri
     assert !(MACOS_ARM64 == MACOS_X64)
 
     let all = target_test_all_canonical()
-    assert all.len() == 20
+    assert all.len() == 21
     for i in 0..all.len() {
         let ti = all[i]
         assert Target.parse(ti.triple())? == ti
@@ -580,11 +590,11 @@ test "refuses x86_64 and wasm32 Apple app device, simulator and Catalyst triples
     }
 }
 
-test "cartesian arch-vendor-os-env matrix accepts only aliases of the twenty canonical targets" {
-    let arches: [str; 3] = ["aarch64", "x86_64", "wasm32"]
+test "cartesian arch-vendor-os-env matrix accepts only aliases of the twenty-one canonical targets" {
+    let arches: [str; 4] = ["armv7", "aarch64", "x86_64", "wasm32"]
     let vendors: [str; 3] = ["apple", "pc", "unknown"]
     let oses: [str; 9] = ["darwin", "linux", "windows", "wasi", "unknown", "ios", "tvos", "xros", "watchos"]
-    let envs: [str; 10] = ["", "gnu", "musl", "msvc", "darwin", "wasm", "simulator", "macabi", "android", "android28"]
+    let envs: [str; 11] = ["", "gnu", "gnueabihf", "musl", "msvc", "darwin", "wasm", "simulator", "macabi", "android", "android28"]
     let canonical = target_test_all_canonical()
     let accepted: u64 = 0
     let rejected: u64 = 0
@@ -649,8 +659,8 @@ test "pkg_native_link selects platform-specific manifest sections across targets
 test "supported_target_names and unrecognized_target_message match TARGET_PROFILES" {
     let names = supported_target_names()
     assert names.len() == compiler.TARGET_PROFILES.len()
-    let msg = unrecognized_target_message("linux-armv7")
-    assert msg.starts_with("unrecognized target 'linux-armv7'\nsupported: ")
+    let msg = unrecognized_target_message("linux-armv6")
+    assert msg.starts_with("unrecognized target 'linux-armv6'\nsupported: ")
     for p in compiler.TARGET_PROFILES {
         let sp = p.spelling()
         assert names.contains(sp)

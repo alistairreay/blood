@@ -3684,7 +3684,7 @@ priv fn thread_look(clock: u64) -> (u64, bool) {
     let os: u8 = std.os.target_os();
     if os == 0u8 {
         let ts = std.os.Timespec { sec: 0, nsec: 0 };
-        let rc: i32 = provide { std.rt.RtSys } { std.rt.RtSys.clock_gettime(clock.to_u32().to_i32(), mut ts) };
+        let rc: i32 = provide { std.rt.RtSys } { rt_clock_gettime(clock.to_u32().to_i32(), mut ts) };
         (if rc != 0 { 0u64 } else { ts.sec.to_u64() * 1_000_000_000u64 + ts.nsec.to_u64() }, false)
     } else if os == 1u8 {
         let info = ThreadBasicInfo {};

@@ -409,9 +409,14 @@ pub fn std.os.exchange(from: str, to: str) needs { std.os.Libc } fails { std.os.
 
 priv fn linux_renameat2_nr() -> i64 fails { std.os.Errno } {
     match std.rt.host_cpu_word() {
+        3 => 382,
         2 => 276,
         1 => 316,
         _ => match std.os.host_arch_raw() {
+            .Some(.Armv7) => {
+                std.rt.set_host_cpu_word(3)
+                382
+            },
             .Some(.Aarch64) => {
                 std.rt.set_host_cpu_word(2)
                 276

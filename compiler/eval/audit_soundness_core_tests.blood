@@ -297,13 +297,13 @@ test "P1-3: seeded runs read the step clock their replay reads, unseeded runs th
     assert wall.now_ns(17) > 17
     let m = asc_clock_module()
     let ix = test_index(m); let cap = TraceCapture {}
-    let sim = eval_test_case_sim_timed(m, mut ix, 0, [], 7, Budget { max_steps: 1000 }, Option<u8>.None, mut cap, 0)
+    let sim = eval_test_case_sim_timed(m, mut ix, 0, [], 7, Budget { max_steps: 1000 }, Option<u8>.None, .B64, mut cap, 0)
     assert sim is TimedTestVerdict.Finished { verdict } && verdict is TestVerdict.Pass
     let ix2 = test_index(m); let cap2 = TraceCapture {}; let cov = EdgeCoverage {}
-    let guided = eval_selected_case(m, mut ix2, [], 7, Budget { max_steps: 1000 }, Option<u8>.None, mut cap2, mut cov, 0)
+    let guided = eval_selected_case(m, mut ix2, [], 7, Budget { max_steps: 1000 }, Option<u8>.None, .B64, mut cap2, mut cov, 0)
     assert guided is TimedTestVerdict.Finished { verdict } && verdict is TestVerdict.Pass
     let ix3 = test_index(m)
-    let timed = eval_test_case_timed(m, mut ix3, 0, [], Budget { max_steps: 1000 }, Option<u8>.None, 0)
+    let timed = eval_test_case_timed(m, mut ix3, 0, [], Budget { max_steps: 1000 }, Option<u8>.None, .B64, 0)
     assert timed is TimedTestVerdict.Finished { verdict } && verdict is TestVerdict.Fail
 }
 

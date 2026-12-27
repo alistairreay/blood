@@ -60,6 +60,7 @@ priv struct CStrFrameGuard {
 
 @overflow(trap)
 priv fn ffi_cstr_try_map(hint: u64, csize: u64) -> u64 {
+    if rt_ptr_bytes() == 4 && csize > 0x7fff_ffff { return std.rt.MAP_FAILED }
     if std.os.target() is .Windows {
         win_opt_ptr_raw(provide { std.rt.WinRtSys } {
             std.rt.WinRtSys.virtual_alloc(win_opt_ptr(hint), csize, WIN_MEM_RESERVE, WIN_PAGE_NOACCESS)

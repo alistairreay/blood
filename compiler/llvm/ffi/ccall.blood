@@ -860,10 +860,14 @@ priv fn c_emit_call_inst(mut out: str, mut fe: FnEmitter, mut memo: EmitMemo, ct
                 let w: str = if meta.ret_bool { "%cbraw_$call_id" } else { "%cszr_$call_id" }
                 match word {
                     CB32Word.Size => emit_ir2(mut out, fe, "  ~0 = call i32 ~1\n", call_id, w, callee)
-                    CB32Word.Ptr => emit_ir2(mut out, fe, "  %cszp_~n = call ptr ~1\n  ~0 = ptrtoint ptr %cszp_~n to i32\n", call_id, w, callee)
+                    .Ptr | .Mapping => emit_ir2(mut out, fe, "  %cszp_~n = call ptr ~1\n  ~0 = ptrtoint ptr %cszp_~n to i32\n", call_id, w, callee)
                 }
                 if meta.ret_bool {
                     emit_ir2(mut out, fe, "  ~1 = icmp ne i32 ~0, 0\n", call_id, w, res)
+                } else if word is .Mapping {
+                    // Preserve MAP_FAILED as the all-ones runtime word. High valid
+                    // addresses must still zero-extend.
+                    emit_ir2(mut out, fe, "  %mmfail_~n = icmp eq i32 ~0, -1\n  %mmaddr_~n = zext i32 ~0 to i64\n  ~1 = select i1 %mmfail_~n, i64 -1, i64 %mmaddr_~n\n", call_id, w, res)
                 } else {
                     let widen: str = if word is CB32Word.Size && is_signed_int(scalar) { "sext" } else { "zext" }
                     emit_ir3(mut out, fe, "  ~2 = ~0 i32 ~1 to i64\n", call_id, widen, w, res)

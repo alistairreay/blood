@@ -264,12 +264,13 @@ priv fn musl_resolve_dir(clean: str) -> Option<str> needs { std.os.Libc } {
     .Some(trim_trailing_seps_for(resolved, host_path_style()))
 }
 
-/// Expected little-endian ELF64 `e_machine` for an ELF target, or `None` otherwise.
+/// Expected little-endian ELF `e_machine` for an ELF target, or `None` otherwise.
 priv fn target_elf_machine(t: Target) -> Option<u16> {
     if !t.is_elf() { return .None }
     match t.arch() {
         .X86_64 => .Some(binfmt.EM_X86_64)
         .Aarch64 => .Some(binfmt.EM_AARCH64)
+        .Armv7 => .Some(binfmt.EM_ARM)
         .Wasm32 => .None
     }
 }
@@ -281,6 +282,15 @@ priv fn musl_target_elf_machine(t: Target) -> Option<u16> {
 
 priv fn musl_other_arch_name(arch: str) -> str {
     if arch == "x86_64" { "aarch64" } else { "x86_64" }
+}
+
+/// The caller has already checked the ELF magic.
+priv fn elf32_le_machine_matches(hv: [u8], want_machine: u16) -> bool {
+    hv.len() >= 52
+        && hv[4] == binfmt.ELF_CLASS32
+        && hv[5] == binfmt.ELF_DATA_2LSB
+        && hv[6] == binfmt.ELF_VERSION_CURRENT
+        && std.bytes.load_u16_le(hv, 18) == want_machine
 }
 
 /// Whether `hv` (already verified with [[has_elf_magic]]) starts with an ELF64 little-endian

@@ -185,7 +185,7 @@ test "elf64_deplibs handles truncated, overflowing, and non-ELF64 buffers safely
             assert v.len() == 0
         }
     }
-    // Non-ELF magic (Mach-O) is skipped; ELF32 and bad EI_DATA are rejected.
+    // Non-ELF magic (Mach-O) is skipped; a mismatched EI_CLASS or bad EI_DATA is rejected.
     let bad_magic = valid.clone(); bad_magic[0] = 0xcfu8
     let .Ok(got_bm) = elf64_deplibs(bad_magic.view_of()) else { assert false; return }
     assert got_bm.len() == 0
@@ -1172,4 +1172,48 @@ test "elf_deplibs: link_ld_flag_libs and link_declared_libs skip reserved, non-p
         ld_flags: ["-L", "-lhidden", "-lz"],
     })
     assert decl.len() == 3u64 && decl.contains("m") && decl.contains("dl") && decl.contains("z")
+}
+
+test "ARM EABI matches only ELF32 little-endian inputs and reads dependent libraries from disk and memory" {
+    assert elf_emulation_machine("armelf_linux_eabi") == .Some(binfmt.EM_ARM)
+    assert target_elf_machine(LINUX_ARMV7) == .Some(40u16)
+    let obj: Vec<u8> = [0x7fu8, 0x45, 0x4c, 0x46, 1, 1, 1]
+    while obj.len() < 52 { obj.push(0) }
+    write_u16_at(mut obj, 16, 1, true)
+    write_u16_at(mut obj, 18, 40, true)
+    obj[20] = 1
+    obj[32] = 52
+    obj[39] = 5
+    obj[40] = 52
+    obj[46] = 40
+    obj[48] = 2
+    assert elf32_le_machine_matches(obj.view_of(), binfmt.EM_ARM)
+    assert !elf32_le_machine_matches(obj.view_of(), binfmt.EM_AARCH64)
+    assert !elf64_le_machine_matches(obj.view_of(), binfmt.EM_ARM)
+    obj[5] = 2
+    assert !elf32_le_machine_matches(obj.view_of(), binfmt.EM_ARM)
+    obj[5] = 1
+    while obj.len() < 96 { obj.push(0) }
+    push_u32(mut obj, binfmt.SHT_LLVM_DEPENDENT_LIBRARIES, true)
+    while obj.len() < 108 { obj.push(0) }
+    push_u32(mut obj, 132, true)
+    push_u32(mut obj, 2, true)
+    while obj.len() < 132 { obj.push(0) }
+    obj.push('m')
+    obj.push(0)
+    assert binfmt.parse_elf64(obj.view_of()) is .None
+    let .Ok(names) = elf64_deplibs(obj.view_of()) else { assert false; return }
+    assert str_vec_eq(names, ["m"])
+    assert_deplibs_err_empty(obj.view_of()[0..131])
+    provide { std.os.Libc } {
+        let dir = scratch_work_dir("deplibs-armv7")?
+        defer { std.os.remove_all(dir) ?? () }
+        let path = "$dir/arm.o"
+        std.os.replace_file(path, obj.view_of(), std.os.Durability.RenameOnly)?
+        let disk = system_disk()
+        let got: Vec<str> = []
+        let seen = Set.new<str>()
+        assert elf64_deplibs_from_disk(mut disk, path, mut got, mut seen) is .Ok
+        assert str_vec_eq(got, names)
+    }
 }

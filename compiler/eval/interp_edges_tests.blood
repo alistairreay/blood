@@ -448,7 +448,7 @@ test "malformed OOB entries, huge meta host defs, and invalid heap cells fail Ga
 
     let ix = test_index(m)
     ix.entry = Option.Some(99u32)
-    assert eval_test_case_in(m, mut ix, 0u64, [], Budget { max_steps: 64 }, Option<u8>.None) is TestVerdict.Gap { .. }
+    assert eval_test_case_in(m, mut ix, 0u64, [], Budget { max_steps: 64 }, Option<u8>.None, .B64) is TestVerdict.Gap { .. }
 
     let cb = const_batch(m, Option<u8>.None, compiler.PtrWidth.B64)
     assert try { const_batch_value(m, mut cb, 5u64, Budget { max_steps: 64 })?; false } catch { Gap { what } => what.contains("unknown const row"), Trap { .. } => false }

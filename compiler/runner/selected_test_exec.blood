@@ -1653,7 +1653,7 @@ fn confirm_guided(mut out: TestObservation, t: SelectedTest, m: compiler.BirModu
         let .Ok((args, tape)) = sim_case_words_of(seed, widths.view_of(), .Witness { draws: draws.clone() }, true) else { return false }
         let cap = blood.eval.TraceCapture { tape, keep_frames: true }
         out.confirmations += 1
-        let run = blood.eval.eval_test_case_sim_timed(m, mut ix, 0, args, seed, budget, vm_target_os(t.target), mut cap, t.limit_ms)
+        let run = blood.eval.eval_test_case_sim_timed(m, mut ix, 0, args, seed, budget, vm_target_os(t.target), blood.eval.interp_guest_ptr_width(t.target), mut cap, t.limit_ms)
         let .Finished { verdict: replay } = run else { return false }
         let .Some(used) = cap.tape else { return false }
         if used.bad is .Some(bad) {
@@ -1775,7 +1775,7 @@ priv fn shrink_failure(
         let words = sim_case_words_of(seed, widths.view_of(), .Witness { draws: candidate.draws.clone() }, t.abi.has_tape)
         if words is .Ok((args, tape)) {
             let cap = blood.eval.TraceCapture { tape, keep_frames: true }
-            let run = blood.eval.eval_test_case_sim_timed(m, mut ix, 0, args, seed, budget, target_os, mut cap, t.limit_ms)
+            let run = blood.eval.eval_test_case_sim_timed(m, mut ix, 0, args, seed, budget, target_os, blood.eval.interp_guest_ptr_width(t.target), mut cap, t.limit_ms)
             if run is .Finished { verdict: .Fail { kind: next, func, site, detail: next_detail, .. } } && compiler.trap_code(kind) == compiler.trap_code(next) && sim_drift(cap.tape) is .None {
                 if func == f && site == .Some(s) && extract_fail_tag(next_detail) == want_tag && cap.shrink_sites == want_sites {
                     let used = std.mem.replace(mut cap.tape, .None) ?? candidate
@@ -2057,7 +2057,7 @@ priv fn observe_vm_cases_raw(
         let cap = blood.eval.TraceCapture { tape, ring: blood.eval.TraceRing { on: p.trace }, keep_frames: true }
         let schedule = if t.abi.kind is .Single { blood.eval.FIBER_SEED } else { seed }
         if searching { g.cov.begin_run() }
-        let timed = blood.eval.eval_selected_case(m, mut ix, words, schedule, budget, target_os, mut cap, mut g.cov, case_ms)
+        let timed = blood.eval.eval_selected_case(m, mut ix, words, schedule, budget, target_os, blood.eval.interp_guest_ptr_width(t.target), mut cap, mut g.cov, case_ms)
         let .Finished { verdict } = timed else {
             out.ran += 1
             if cutover {

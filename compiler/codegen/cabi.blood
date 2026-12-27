@@ -1,4 +1,4 @@
-/// Backend-neutral C aggregate classifiers (SysV AMD64 ABI §3.2.3, Win64 and WebAssembly32 basic C ABI).
+/// Backend-neutral C aggregate classifiers (AAPCS32, SysV AMD64 ABI §3.2.3, Win64 and WebAssembly32).
 ///
 /// Classifies a SysV64 C struct, union, or enum into one or two eightbytes (`NO_CLASS`, `SSE`,
 /// `INTEGER`, `SSEUP`) with typed [[SysvLeaf]] metadata, unwraps single-element Wasm32 records
@@ -7,6 +7,46 @@
 /// aggregate wrapper (`compiler/llvm/ffi/caggregate.blood`) read [[sysv_classify]]; the LLVM
 /// aggregate wrapper also reads [[wasm32_record_leaf]] and [[win64_record]].
 namespace compiler;
+
+@derive(Copy)
+pub enum CRecordRole { Parameter, Result }
+
+/// AAPCS32-VFP transport. Widths and alignments are in bytes. The backend
+/// assigns an entire homogeneous aggregate as a unit, including on spill.
+@derive(Copy)
+pub enum Aapcs32Record {
+    Empty,
+    Homogeneous { leaves: Leaves, stack_align: u64 },
+    Words { width: u64, count: u64 },
+    ByVal { align: u64 },
+    Direct { bytes: u64 },
+    Indirect,
+}
+
+/// Linux armhf, following Clang ARMABIInfo. Variadic functions use base
+/// AAPCS throughout. Only float, double and short vectors are VFP bases.
+pub fn aapcs32_classify(m: BirModule, mut memo: AbiMemo, def: u32, l: TypeLayout, role: CRecordRole, hfa: AapcsHfa) -> Aapcs32Record {
+    if l.size == 0 { return .Empty }
+    if hfa is .Allow && l.size <= 64 {
+        let s = leaves_of(m, mut memo, def)
+        if aapcs_homogeneous(l, s, hfa) && (s.width > 0 || s.lane is .F32 | .F64) {
+            // Only member alignment can raise the stack alignment above
+            // that of the base. AAPCS32 caps the adjustment at eight.
+            let unadjusted = aapcs_unadjusted_align(m, mut memo, def)
+            let raised = unadjusted > s.size && unadjusted >= 8
+            return .Homogeneous { leaves: s, stack_align: if raised { 8 } else { 0 } }
+        }
+    }
+    if role is .Result {
+        // Little-endian Clang uses the smallest viable integer in r0.
+        if l.size > 4 { return .Indirect }
+        return .Direct { bytes: if l.size == 3 { 4 } else { l.size } }
+    }
+    // A double-word element forces even core-register and stack alignment.
+    let width: u64 = if aapcs_unadjusted_align(m, mut memo, def) > 4 { 8 } else { 4 }
+    if l.size > 64 { return .ByVal { align: width } }
+    .Words { width, count: (l.size + width - 1) / width }
+}
 
 /// One typed leaf recorded while classifying a SysV64 eightbyte, with no backend IR spelling.
 @derive(Eq, Copy)

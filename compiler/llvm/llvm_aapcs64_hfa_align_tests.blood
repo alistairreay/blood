@@ -92,7 +92,7 @@ priv fn hfa_align_emit_call(
         needs: [],
         call_caps: [],
     }
-    let memo = emit_memo(m)
+    let memo = emit_memo_for(m, target)
     let c = FnCtx {
         f: f.clone(),
         target,
@@ -101,6 +101,7 @@ priv fn hfa_align_emit_call(
         strings: static_strings(),
     }
     let fe = FnEmitter {
+        ptr_width: target_ptr_width(target),
         frame: ValueFrame { slots: frame_slots, regs: ["%r0"], next: 0 },
         key: tsym(1),
         traps: trap_table(),

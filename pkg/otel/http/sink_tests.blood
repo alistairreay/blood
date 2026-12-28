@@ -517,7 +517,11 @@ test "sink caps a maximal retry delay at thirty seconds" {
     queue_push(q, .Log(event("pending")))
     let max = std.time.Duration { ns: std.i64.MAX }
     let cfg = LogSink.Config {
-        logs: Config { max_retries: 1, initial_backoff: max, max_backoff: max },
+        batch_size: 4,
+        logs: Config {
+            timeout: std.time.millis(60_000), max_retries: 1,
+            initial_backoff: max, max_backoff: max, jitter: false,
+        },
     }
     provide { std.sys.Clock.Test, std.Log.Null, http.Client.Stub(stub(reply(503))) } {
         provide { SleepLog(r), Capture(r, .None, b) } {
@@ -527,6 +531,18 @@ test "sink caps a maximal retry delay at thirty seconds" {
             assert sleeps.len() == 600
             for ns in sleeps { assert ns == 50_000_000 }
             check_calls(r, 2)
+
+            // #11048: the five-second shutdown deadline preempts the longer export timeout.
+            http.ClientStubCtrl.clear_requests()
+            let closing = Queue.new(4)?
+            defer Queue.close(move closing)
+            queue_push(closing, .Log(event("closing")))
+            let start = std.sys.Clock.now()
+            queue_shutdown_with_deadline(closing, 5_000_000_000)
+            drain_remaining(closing, cfg)
+            assert std.sys.Clock.now() == start
+            assert http.ClientStubCtrl.request_count() == 1
+            check_calls(r, 3)
         }
     }
 }

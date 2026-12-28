@@ -253,44 +253,182 @@ test "transport errors and timeouts retry but TLS errors fail immediately" {
     }
 }
 
+priv fn check_backoff(
+    move cfg: Config, move response: http.StubReply, expected: Error, calls: u64, sleeps: Vec<i64>,
+) needs { std.test.Asserts, std.sys.Clock } fails { Error, otel.Error, NotFound } {
+    let r = new_recorder()
+    defer close_recorder(move r)
+    let b = shared_batch()
+    defer otel.SharedBatchProcessor.release(move b)
+    let exp = Exporter.new(move cfg)
+    provide { std.Log.Null, http.Client.Stub(stub(move response)) } {
+        provide { SleepLog(r), Capture(r, .None, b) } {
+            assert call_error(mut exp)? == expected
+            check_calls(r, calls)
+            assert history(r).sleeps == sleeps
+        }
+    }
+}
+
 test "retry sleeps honor bounds, Retry-After and saturating backoff" {
-    let max = std.i64.MAX
-    let near: i64 = 9_223_372_036_854_000_000
-    let cases: [(i64, i64, Vec<i64>); 8] = [
-        (2, 1, []), (7, 7, [7, 7]), (0, 0, []), (1, 9_000_000_000, [9_000_000_000, 9_000_000_000]),
-        (near, max, [near, max]), (near, max, [near, max]),
-        (1, 9_000_000_000, [2_000_000_000, 2_000_000_000]), (100, 1000, [100, 200]),
-    ]
-    for i in 0..cases.len() {
-        let (initial, cap, sleeps) = cases[i]
+    provide { std.sys.Clock.Fixed } {
+        // #11048: exact exponential delays require jitter off and room before the deadline.
+        let busy = Error.Transport { status: .Some(503), retryable: true, message: "HTTP 503" }
+        let bad = Config { initial_backoff: std.time.nanos(2), max_backoff: std.time.nanos(1) }
+        check_backoff(move bad, reply(503), .InvalidDuration { field: "max_backoff" }, 0, [])?
+        let fit = std.i64.MAX - 1
+        let near: i64 = 9_223_372_036_854_000_000
+        let cases: [(i64, i64, Vec<i64>); 4] = [
+            (7, 7, [7, 7]), (0, 0, []), (near, fit, [near, fit]), (100, 1000, [100, 200]),
+        ]
+        for (initial, cap, sleeps) in cases {
+            let cfg = Config {
+                timeout: std.time.Duration { ns: std.i64.MAX }, max_retries: 2, jitter: false,
+                initial_backoff: std.time.Duration { ns: initial },
+                max_backoff: std.time.Duration { ns: cap },
+            }
+            check_backoff(move cfg, reply(503), busy, 3, sleeps)?
+        }
+        let delay = std.time.millis(50)
+        let cfg = Config {
+            initial_backoff: delay, max_backoff: delay, max_retries: 1, jitter: false,
+        }
+        check_backoff(move cfg, reply(503), busy, 2, [50_000_000])?
+        let zero = std.time.millis(0)
+        let immediate = Config { initial_backoff: zero, max_backoff: zero, max_retries: 1 }
+        check_backoff(move immediate, reply(503), busy, 2, [])?
+
+        // #11048: default jitter never shortens a capped or uncapped Retry-After.
+        let hints: [(str, i64, i64, u32, u64, Vec<i64>); 3] = [
+            ("10", 50_000_000, 2_000_000_000, 1, 2, [2_000_000_000]),
+            ("10", 1, 9_000_000_000, 2, 3, [9_000_000_000, 9_000_000_000]),
+            ("2", 1, 9_000_000_000, 2, 3, [2_000_000_000, 2_000_000_000]),
+        ]
+        for (hint, initial, cap, max_retries, calls, sleeps) in hints {
+            let headers = http.ClientHeaders.new()
+            headers.append("Retry-After", hint)?
+            let response = http.StubReply.Ok { status: 503, headers: move headers, body: [] }
+            let cfg = Config {
+                max_retries, initial_backoff: std.time.Duration { ns: initial },
+                max_backoff: std.time.Duration { ns: cap },
+            }
+            check_backoff(move cfg, move response, busy, calls, sleeps)?
+        }
+    }
+}
+
+test "transport backoff sleeps once per retry strictly before the export deadline" {
+    provide { std.sys.Clock.Fixed } {
+        // #11048: one nanosecond distinguishes a single unsliced sleep from no retry.
+        let max = std.i64.MAX
+        let fit = max - 1
+        let near: i64 = 9_223_372_036_854_000_000
+        let cases: [(i64, i64, u32, u64, Vec<i64>); 3] = [
+            (near, fit, 2, 3, [near, fit]), (fit, fit, 1, 2, [fit]), (max, max, 1, 1, []),
+        ]
+        for (initial, cap, max_retries, calls, sleeps) in cases {
+            let cfg = Config {
+                timeout: std.time.Duration { ns: max }, max_retries, jitter: false,
+                initial_backoff: std.time.Duration { ns: initial },
+                max_backoff: std.time.Duration { ns: cap },
+            }
+            let response = http.StubReply.Err { kind: .Transport { detail: "secret" } }
+            let err = Error.Transport {
+                status: .None, retryable: true, message: "OTLP transport error",
+            }
+            check_backoff(move cfg, move response, err, calls, sleeps)?
+        }
+    }
+}
+
+test "default full jitter spreads simultaneous retries within the backoff bound" {
+    // #11048: all four exporters see the same clock and the same 503.
+    let samples: Vec<i64> = []
+    let delay = std.time.millis(1000)
+    for i in 0..4 {
         let r = new_recorder()
         defer close_recorder(move r)
-        let b = shared_batch()
-        defer otel.SharedBatchProcessor.release(move b)
-        let headers = http.ClientHeaders.new()
-        if i == 3 { headers.append("Retry-After", "10")? }
-        if i == 6 { headers.append("Retry-After", "2")? }
-        let response: http.StubReply = if i == 5 {
-            .Err { kind: .Transport { detail: "secret" } }
-        } else { .Ok { status: 503, headers: move headers, body: [] } }
-        let server = stub(move response)
         let exp = Exporter.new(Config {
-            max_retries: 2, initial_backoff: std.time.Duration { ns: initial },
-            max_backoff: std.time.Duration { ns: cap },
+            initial_backoff: delay, max_backoff: delay, max_retries: 1,
         })
-        provide { std.Log.Null, std.sys.Clock.Fixed, http.Client.Stub(move server) } {
-            provide { SleepLog(r), Capture(r, .None, b) } {
-                let error = call_error(mut exp)?
-                if i == 0 {
-                    assert error == .InvalidDuration { field: "max_backoff" }
-                    check_calls(r, 0)
-                } else {
-                    assert error is .Transport { retryable: true, .. }
-                    if i != 5 { assert error is .Transport { status: .Some(503), .. } }
-                    check_calls(r, 3)
-                }
-                assert history(r).sleeps == sleeps
+        provide { std.sys.Clock.Fixed, http.Client.Stub(stub(reply(503))) } {
+            provide { SleepLog(r) } {
+                let err = call_error(mut exp)?
+                assert err is .Transport { status: .Some(503), retryable: true, .. }
+                assert http.ClientStubCtrl.request_count() == 2
             }
+        }
+        let sleeps = history(r).sleeps
+        assert sleeps.len() <= 1
+        let ns = if sleeps.is_empty() { 0 } else { sleeps[0] }
+        assert ns >= 0
+        assert ns <= 1_000_000_000
+        samples.push(ns)
+    }
+    assert samples[0] != samples[1] || samples[1] != samples[2] || samples[2] != samples[3]
+}
+
+test "Retry-After dates obey the backoff cap and export deadline" {
+    // #11048: at 07:27:57 GMT the future date is three seconds away.
+    let future = "Wed, 21 Oct 2015 07:28:00 GMT"
+    let past = "Wed, 21 Oct 2015 07:27:50 GMT"
+    let cases: [(str, i64, i64, bool, u64, u64); 5] = [
+        (future.clone(), 10_000, 5_000, true, 2, 3_000_000_000),
+        (future.clone(), 10_000, 1_000, true, 2, 1_000_000_000),
+        (future, 2_000, 5_000, true, 1, 0),
+        (past, 10_000, 5_000, true, 2, 0),
+        ("not-a-valid-date", 10_000, 5_000, false, 2, 50_000_000),
+    ]
+    for (hint, timeout, cap, jitter, calls, elapsed) in cases {
+        let headers = http.ClientHeaders.new()
+        headers.append("Retry-After", hint)?
+        let server = stub(.Ok { status: 429, headers: move headers, body: [] })
+        let exp = Exporter.new(Config {
+            timeout: std.time.millis(timeout), max_retries: 1, jitter,
+            initial_backoff: std.time.millis(50), max_backoff: std.time.millis(cap),
+        })
+        provide { std.sys.Clock.Test, http.Client.Stub(move server) } {
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 1_445_412_477_000_000_000 })
+            let start = std.sys.Clock.Test.reading()
+            let err = call_error(mut exp)?
+            assert err is .Transport { status: .Some(429), retryable: true, .. }
+            assert http.ClientStubCtrl.request_count() == calls
+            assert std.sys.Clock.Test.reading() - start == elapsed
+        }
+    }
+}
+
+test "retries share one export timeout across requests and sleeps" {
+    // #11048: after 40 ms only 60 ms remain, so the next 80 ms sleep is skipped.
+    let exp = Exporter.new(Config {
+        timeout: std.time.millis(100), max_retries: 5, jitter: false,
+        initial_backoff: std.time.millis(40), max_backoff: std.time.millis(200),
+    })
+    provide { std.sys.Clock.Test, http.Client.Stub(stub(reply(503))) } {
+        let err = call_error(mut exp)?
+        assert err is .Transport { status: .Some(503), retryable: true, .. }
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 2
+        assert calls[0].timeout.total_ms == 100
+        assert calls[1].timeout.total_ms == 60
+        assert std.sys.Clock.Test.reading() == 40_000_000
+    }
+}
+
+test "export checks its deadline after request assembly and before reading the body" {
+    // #11048: assembly ends at 20 ms and the first body read starts at 30 ms.
+    let cases: [(i64, Option<u16>, u64); 2] = [(15, .None, 0), (25, .Some(200), 1)]
+    for (budget, status, count) in cases {
+        let exp = Exporter.new(Config { timeout: std.time.millis(budget), max_retries: 2 })
+        provide { std.sys.Clock.Test, http.Client.Stub(stub(reply(200))) } {
+            std.sys.Clock.Test.set_step(std.time.millis(10))
+            assert call_error(mut exp)? == .Transport {
+                status, retryable: true, message: "export deadline exceeded",
+            }
+            let calls = http.ClientStubCtrl.requests()
+            assert calls.len() == count
+            if count == 1 { assert calls[0].timeout.total_ms == 5 }
+            assert http.ClientStubCtrl.open_body_count() == 0
         }
     }
 }

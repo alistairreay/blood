@@ -19,9 +19,16 @@ priv fn defaults(cfg: Config) needs { std.test.Asserts } {
     assert cfg.timeout.ns == 10_000_000_000
     assert cfg.initial_backoff.ns == 100_000_000
     assert cfg.max_backoff.ns == 2_000_000_000
+    assert cfg.jitter // #11048
     assert cfg.max_response_bytes == 1_048_576
     assert cfg.max_retries == 3
     assert cfg.headers.is_empty()
+}
+
+test "cloning HTTP settings preserves the retry jitter choice" {
+    // #11048
+    assert clone_http_config(Config {}).jitter
+    assert !clone_http_config(Config { jitter: false }).jitter
 }
 
 test "blank signal settings inherit generic values or compiled defaults" {
@@ -249,28 +256,36 @@ priv fn caller_headers() -> Vec<otel.Header> {
     ]
 }
 
+test "request timeouts round up within the earlier export or shutdown deadline" {
+    // #11048: a tie belongs to shutdown, so a timed-out request cannot retry.
+    assert effective_deadline(10, .None) == (10, false)
+    assert effective_deadline(10, .Some(12)) == (10, false)
+    assert effective_deadline(10, .Some(8)) == (8, true)
+    assert effective_deadline(10, .Some(10)) == (10, true)
+    let budget = Config {}.timeout
+    let timeout = request_timeout(budget, 0, std.u64.MAX)
+    assert timeout.connect_ms == 10_000
+    assert timeout.headers_ms == 10_000
+    assert timeout.total_ms == 10_000
+    assert timeout.idle_ms == 10_000
+    assert request_timeout(std.time.Duration { ns: 1 }, 0, std.u64.MAX).total_ms == 1
+    assert request_timeout(budget, 10_000_000, 12_000_001).total_ms == 3
+    assert request_timeout(budget, 10, 10).total_ms == 1
+}
+
 test "transport owns content headers while custom duplicates retain order" {
     let cfg = Config { headers: caller_headers() }
     cfg.validate()?
-    provide { std.sys.Clock.Test } {
-        let timeout = request_timeout(cfg.timeout, .None)
-        assert timeout.connect_ms == 10_000
-        assert timeout.headers_ms == 10_000
-        assert timeout.total_ms == 10_000
-        assert timeout.idle_ms == 10_000
-        assert request_timeout(std.time.Duration { ns: 1 }, .None).total_ms == 1
-        std.sys.Clock.Test.advance(std.time.millis(10))
-        assert request_timeout(cfg.timeout, .Some(12_000_001)).total_ms == 3
-        for comp in [otel.Compression.Identity, .Gzip] {
-            for protocol in [Protocol.Protobuf, .Json] {
-                let r = build_encoded_request("http://a", protocol, comp, cfg.headers, timeout, 1)?
-                check_headers(r.headers, protocol, comp)?
-            }
+    let timeout = request_timeout(cfg.timeout, 0, std.u64.MAX)
+    for comp in [otel.Compression.Identity, .Gzip] {
+        for protocol in [Protocol.Protobuf, .Json] {
+            let r = build_encoded_request("http://a", protocol, comp, cfg.headers, timeout, 1)?
+            check_headers(r.headers, protocol, comp)?
         }
-        let bad = [header("X-Key", "secret\r")]
-        let err = try build_encoded_request("http://a", .Json, .Identity, bad, timeout, 1)
-        assert err is .Err(.InvalidHeader { name: "X-Key" })
     }
+    let bad = [header("X-Key", "secret\r")]
+    let err = try build_encoded_request("http://a", .Json, .Identity, bad, timeout, 1)
+    assert err is .Err(.InvalidHeader { name: "X-Key" })
 }
 
 priv fn check_headers(h: http.ClientHeaders, protocol: Protocol, comp: otel.Compression)
@@ -287,12 +302,18 @@ priv fn check_headers(h: http.ClientHeaders, protocol: Protocol, comp: otel.Comp
     else { assert h.get("content-encoding") is .None }
 }
 
-test "Retry-After converts unsigned seconds and saturates nanosecond multiplication" {
-    assert parse_retry_after_ns("0") == .Some(0)
-    assert parse_retry_after_ns("  3\t") == .Some(3_000_000_000)
-    assert parse_retry_after_ns("18446744073709551615") == .Some(std.u64.MAX)
-    for raw in ["18446744073709551616", "", "-1", "+1", "Sun, 06 Nov 1994 08:49:37 GMT"] {
-        assert parse_retry_after_ns(raw) is .None
+test "Retry-After accepts unsigned seconds and HTTP dates" {
+    // #11048: the shared parser saturates seconds and measures dates from the wall clock.
+    provide { std.sys.Clock.Test } {
+        assert http.parse_retry_after_ns("0") == .Some(0)
+        assert http.parse_retry_after_ns(" 0 ") == .Some(0)
+        assert http.parse_retry_after_ns("  3\t") == .Some(3_000_000_000)
+        assert http.parse_retry_after_ns("18446744073709551615") == .Some(std.u64.MAX)
+        let date = "Wed, 21 Oct 2015 07:28:00 GMT"
+        assert http.parse_retry_after_ns(date) == .Some(1_445_412_480_000_000_000)
+        for raw in ["18446744073709551616", "", "-1", "+1", "not-a-valid-date"] {
+            assert http.parse_retry_after_ns(raw) is .None
+        }
     }
 }
 

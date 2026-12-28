@@ -318,9 +318,13 @@ test "header values decode once and stay out of displays and syntax errors" {
     assert !shown.contains("secret")
     assert !shown.contains("token")
     for raw in ["", ",\t, "] { assert parse_headers_env(raw)?.is_empty() }
-    for raw in ["secret", "=secret", "a=b, \t=secret"] {
-        let err = Error.InvalidConfig { detail: "invalid OTLP header pair" }
-        assert (try parse_headers_env(raw)) is .Err(e) && e == err
+    // #11024: reject non-token keys even when a colon-style header has base64 padding.
+    for raw in [
+        "secret", "=secret", "a=b, \t=secret", "bad key=value", "x-key: value==",
+        "x-key:abc==", "x-key/sub=value", "x-key\r\n=value",
+    ] {
+        let result = try parse_headers_env(raw)
+        assert result is .Err(.InvalidConfig { detail: "invalid OTLP header pair" })
     }
 }
 

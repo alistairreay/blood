@@ -144,15 +144,20 @@ test "environment rejects out of range timeouts and malformed transport fields" 
             err => fail err,
         }
     }
-    for bad in ["=secret", "secret", "Auth=secret\r\n", "Auth=secret%0D%0A"] {
-        provide { std.sys.Env.Test } {
+    provide { std.sys.Env.Test } {
+        for bad in ["=secret", "secret", "Bad Name=value", "x-key: value==", "x-key:abc=="] {
             setting("HEADERS", bad)
-            let safe = try { let _ = Config.from_env()?; false } catch {
+            assert try { let _ = Config.from_env()?; false } catch {
                 otel.Error.InvalidConfig { detail } => detail == "invalid OTLP header pair",
+                err => fail err,
+            }
+        }
+        for bad in ["Auth=secret\r\n", "Auth=secret%0D%0A"] {
+            setting("HEADERS", bad)
+            assert try { let _ = Config.from_env()?; false } catch {
                 Error.InvalidHeader { name } => name == "Auth",
                 err => fail err,
             }
-            assert safe
         }
     }
 }

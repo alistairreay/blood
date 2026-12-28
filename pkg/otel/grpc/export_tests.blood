@@ -51,7 +51,8 @@ test "gRPC call options use a 10s default, inherit None and refuse nonpositive d
 test "gRPC rejects malformed generic settings" {
     for (key, value) in [
         ("PROTOCOL", "http/protobuf"), ("COMPRESSION", "br"), ("HEADERS", "missing"),
-        ("HEADERS", "=empty"), ("TIMEOUT", "0"), ("TIMEOUT", "-1"), ("TIMEOUT", "1x"),
+        ("HEADERS", "=empty"), ("HEADERS", "Bad Key=value"), ("HEADERS", "x-key: value=="),
+        ("TIMEOUT", "0"), ("TIMEOUT", "-1"), ("TIMEOUT", "1x"),
         ("TIMEOUT", "999999999999999999999999"),
     ] {
         provide { std.sys.Env.Test } {
@@ -62,13 +63,17 @@ test "gRPC rejects malformed generic settings" {
 }
 
 test "call options enforce text metadata rules after decoding" {
-    for pair in ["bad key=x", "Grpc-Timeout=3", "foo-BIN=x", "key=a%0Ab"] {
+    for pair in ["Bad!Key=value", "Grpc-Timeout=3", "foo-BIN=x", "key=a%0Ab"] {
         provide { std.sys.Env.Test } {
             std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_HEADERS", pair)
             let cfg = Config.from_env()?
             assert (try cfg.call_options()) is .Err(.InvalidConfig)
         }
     }
+    let literal = Config {
+        headers: [otel.Header { name: "Bad Key", value: std.Redacted.new("value") }],
+    }
+    assert (try literal.call_options()) is .Err(.InvalidConfig)
 }
 
 // One unary HTTP/2 exchange per connection, with no dynamic header table shared across cases.
@@ -157,7 +162,7 @@ priv fn check_empty(exp: Exporter, mut ch: grpc.Channel)
     assert exp.export_spans(mut ch, otel.Resource {}, [])?.partial_success is .None
     assert exp.export_metrics(mut ch, otel.ExportMetricsRequest {})?.partial_success is .None
     assert exp.export_logs(mut ch, otel.ExportLogsRequest {})?.partial_success is .None
-    let invalid = Exporter.new(Config { headers: otel.parse_headers_env("bad key=x")? })
+    let invalid = Exporter.new(Config { headers: otel.parse_headers_env("Bad!Key=value")? })
     let m = otel.Metric { name: "", data: .Gauge(otel.Gauge {}) }
     let group = otel.ScopeMetrics { metrics: [move m] }
     let res = otel.ResourceMetrics { scope_metrics: [move group] }

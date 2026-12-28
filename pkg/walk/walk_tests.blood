@@ -4333,6 +4333,75 @@ test "walking a subdir under Always loads ancestor gitignores without a git repo
     }
 }
 
+test "Always keeps outer gitignore and exclude rules across nested git repos" {
+    provide { std.sys.SystemFs, std.os.Libc, DarwinBulkSys } {
+        let tmp_base: str = if std.os.target_os() == 2u8 {
+            std.sys.Fs.make_dir_all("/tmp")?
+            std.sys.Fs.resolve("/tmp")?
+        } else {
+            "/tmp"
+        }
+        let td: std.r#test.TempDir = std.r#test.TempDir.new_in(tmp_base, "walk-always-nested")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let dir_a: str = std.path.join(root, "a")
+        let sub: str = std.path.join(dir_a, "sub")
+        std.sys.Fs.make_dir_all(std.path.join(sub, ".git/info"))?
+        std.sys.write_text(std.path.join(root, ".gitignore"), "*.log\n")?
+        std.sys.write_text(std.path.join(dir_a, ".gitignore"), "*.mid\n")?
+        std.sys.write_text(std.path.join(sub, ".gitignore"), "!keep.log\n!keep.ex\n*.sub\n")?
+        std.sys.write_text(std.path.join(sub, ".git/info/exclude"), "*.subex\n")?
+        for rel in ["x.log", "ok.txt", "a/sub/x.log", "a/sub/keep.log", "a/sub/x.mid", "a/sub/x.sub", "a/sub/x.subex", "a/sub/ok.txt"] {
+            std.sys.write_text(std.path.join(root, rel), "x")?
+        }
+        // Without a root .git, Always still applies outer and intermediate .gitignore inside a/sub.
+        let want_plain: Vec<str> = ["a/sub/keep.log", "a/sub/ok.txt", "ok.txt"]
+        assert same(files(Options { roots: [std.path.OsPath.from_str(root)], gitignore: .Always, sorted: true }), want_plain)
+        let rw_plain: Walk = Walk.new(Options { roots: [std.path.OsPath.from_str(root)], gitignore: .Always, sorted: true })
+        assert same(collect_raw_files(mut rw_plain), want_plain)
+
+        // With a root .git/info/exclude, Always keeps outer git rules while RepoOnly/ForceRepo isolate a/sub.
+        std.sys.Fs.make_dir_all(std.path.join(root, ".git/info"))?
+        std.sys.write_text(std.path.join(root, ".git/info/exclude"), "*.ex\n")?
+        for rel in ["x.ex", "a/sub/x.ex", "a/sub/keep.ex"] {
+            std.sys.write_text(std.path.join(root, rel), "x")?
+        }
+        let want_always: Vec<str> = ["a/sub/keep.ex", "a/sub/keep.log", "a/sub/ok.txt", "ok.txt"]
+        let want_iso: Vec<str> = ["a/sub/keep.ex", "a/sub/keep.log", "a/sub/ok.txt", "a/sub/x.ex", "a/sub/x.log", "a/sub/x.mid", "ok.txt"]
+        let fd_root: std.os.DirFd = std.os.DirFd.open_dir(root)?
+        defer std.os.DirFd.close_quiet(move fd_root)
+        let fd_a: std.os.DirFd = std.os.DirFd.open_dir(dir_a)?
+        defer std.os.DirFd.close_quiet(move fd_a)
+        let fd_sub: std.os.DirFd = std.os.DirFd.open_dir(sub)?
+        defer std.os.DirFd.close_quiet(move fd_sub)
+        let dots_git: DirMeta = DirMeta { local_git: .Some(.Dir), has_gitignore: true, has_ignore: false, has_rgignore: false, has_fdignore: false }
+        let dots_a: DirMeta = DirMeta { local_git: .None, has_gitignore: true, has_ignore: false, has_rgignore: false, has_fdignore: false }
+        let sc: EntryScratch = EntryScratch.new()
+        for policy in [GitIgnorePolicy.Always, GitIgnorePolicy.RepoOnly, GitIgnorePolicy.ForceRepo] {
+            let iso: bool = !(policy is .Always)
+            let got_fs: Vec<str> = files(Options { roots: [std.path.OsPath.from_str(root)], gitignore: policy, sorted: true })
+            let rw: Walk = Walk.new(Options { roots: [std.path.OsPath.from_str(root)], gitignore: policy, sorted: true })
+            let got_raw: Vec<str> = collect_raw_files(mut rw)
+            assert if iso { same(got_fs, want_iso) && same(got_raw, want_iso) } else { same(got_fs, want_always) && same(got_raw, want_always) }
+
+            let errs: Vec<str> = []
+            let rig: RootIgnore = build_root_ignore_with_tool_options(root, fd_root, dots_git, policy, .None, .Rgignore, IgnoreOptions.default(), mut errs)
+            let dig: DirIgnore = DirIgnore.root(rig.in_repo)
+            let _ = extend_dir_ignore_with_tool_options(mut dig, fd_a, dir_a, b"a", dots_a, policy, .Rgignore, IgnoreOptions.default(), mut errs)
+            let _ = extend_dir_ignore_with_tool_options(mut dig, fd_sub, sub, b"a/sub", dots_git, policy, .Rgignore, IgnoreOptions.default(), mut errs)
+            assert errs.is_empty() && dig.in_repo && dig.hide_root_git == iso
+            let cases: Vec<(str, bool)> = [
+                ("x.log", !iso), ("x.ex", !iso), ("x.mid", !iso), ("x.sub", true),
+                ("x.subex", true), ("keep.log", false), ("keep.ex", false), ("ok.txt", false),
+            ]
+            for (name, expect) in cases {
+                sc.reset()
+                assert rig.is_ignored_entry(dig, b"a/sub", name, .File, mut sc) == expect
+            }
+        }
+    }
+}
+
 priv fn bad_utf8_ignore(rule: str, bad_byte: u8) -> Vec<u8> {
     let raw: Vec<u8> = std.bytes.of_str(rule)
     raw.push(10u8)

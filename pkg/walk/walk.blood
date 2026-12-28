@@ -15,6 +15,15 @@ pub const MAX_DEPTH: u64 = 4096
 @derive(std.Eq, std.Show, Copy)
 pub enum GitIgnorePolicy { RepoOnly, Always, ForceRepo, Never }
 
+/// Whether descending into a nested `.git` masks outer `Tier.Gitignore` and `Tier.Exclude` rules.
+/// `Always` (`--no-require-git`) keeps outer git ignore rules active across nested repositories.
+priv fn isolates_nested_git(policy: GitIgnorePolicy) -> bool {
+    match policy {
+        .RepoOnly | .ForceRepo => true,
+        .Always | .Never => false,
+    }
+}
+
 /// Which tool's private ignore file a walk reads: ripgrep's `.rgignore` (`bgrep`, default for
 /// `Walk`) or `fd`'s `.fdignore` (`bfd`). Each tool reads only its own: `fd 10.5.2` never reads
 /// `.rgignore`, and ripgrep never reads `.fdignore`.
@@ -793,7 +802,8 @@ priv fn fs_walk_push(mut w: Walk, move dir: std.bytes.Bytes, move rel: std.bytes
         if rv.len == 0u64 {
             fs_push_root_ignores(mut w, dv, dm.local_git)
         } else if dm.local_git is .Some(gk) && !(w.opts.gitignore is GitIgnorePolicy.Never) {
-            w.repo = true; prev_git_floor = w.ig.enter_repo()
+            w.repo = true
+            if isolates_nested_git(w.opts.gitignore) { prev_git_floor = w.ig.enter_repo() }
             if !w.opts.ignore.no_ignore_global { fs_ensure_global_ignore(mut w.core, w.opts.global_ignore) }
             if !w.opts.ignore.no_ignore_exclude { fs_load_git_exclude(mut w.ig, dv, rv, BaseKind.UnderRoot, gk, report_non_utf8, quiet_dir, mut w.bad, mut w.errors) }
         }

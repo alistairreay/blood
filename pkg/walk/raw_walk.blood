@@ -617,7 +617,8 @@ priv fn raw_walk_push(mut w: Walk, move dir: std.bytes.Bytes, move rel: std.byte
         if rv.len == 0u64 {
             raw_load_root_ignores_into(mut w.ig, mut w.core.global_ig, mut w.core.global_loaded, mut w.repo, dv, dm.local_git, w.opts.gitignore, w.opts.global_ignore, false, report_non_utf8, w.opts.tool, w.opts.ignore, mut w.bad, mut w.errors)
         } else if dm.local_git is Option.Some && !(w.opts.gitignore is GitIgnorePolicy.Never) {
-            w.repo = true; prev_git_floor = w.ig.enter_repo()
+            w.repo = true
+            if isolates_nested_git(w.opts.gitignore) { prev_git_floor = w.ig.enter_repo() }
             if !w.opts.ignore.no_ignore_global { raw_ensure_global_ignore(mut w.core.global_ig, mut w.core.global_loaded, w.opts.global_ignore) }
             load_nested_git = true
         }

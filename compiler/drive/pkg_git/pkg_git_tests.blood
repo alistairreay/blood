@@ -3682,3 +3682,78 @@ test "pkg_git handles SHA-256 OIDs and rejects 40-hex prefixes" {
         assert git_cache_read_file("$root/out/README.md")? == "root-file\n"
     }
 }
+
+@derive(Copy, Eq)
+priv enum CloneStubMode { Timeout, Denied, Auth, Redirect, RejectFilter }
+
+priv layer CloneStubProcess(log_path: str, mode: CloneStubMode): std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let filtered = cmd.args.contains("--filter=blob:none")
+        let prev = std.sys.Fs.read_text(log_path) ?? ""
+        std.sys.write_text(log_path, if filtered { "${prev}partial\n" } else { "${prev}full\n" })?
+        match mode {
+            .Timeout => fail std.sys.io(.TimedOut, cmd.program)
+            .Denied => fail std.sys.io(.Denied, "")
+            .Auth => std.sys.Output { status: .Code { code: 128 }, stdout: "", stderr: "fatal: Authentication failed\n" }
+            .Redirect => std.sys.Output { status: .Code { code: 128 }, stdout: "", stderr: "fatal: The requested URL returned error: 301\n" }
+            .RejectFilter => if filtered {
+                std.sys.Output { status: .Code { code: 128 }, stdout: "", stderr: "fatal: filtering not recognized by server\n" }
+            } else {
+                std.sys.Fs.make_dir_all(cmd.args[cmd.args.len() - 1])?
+                std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "" }
+            }
+        }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(.NotFound, "") }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ESRCH } }
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+test "pkg_git staging directory errors include parent path and io_code_text" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Process.Test } {
+        let root = git_cache_temp_root("pkg-git-stage-errno")?
+        defer pkg_git_remove_tree(root)
+        let missing = "$root/no-such-parent"
+        let want = blood.drive_core.io_code_text(missing, std.os.ENOENT)
+        let exp_why = match try pkg_git_create_staging_dir(missing, "git-export", "export") {
+            .Ok(_) => ""
+            .Err(PkgFault { why }) => why
+        }
+        assert exp_why.contains("cannot create export staging directory")
+        assert exp_why.contains(want)
+        let clone_res = try pkg_git_clone_mirror_locked(missing, "$root/absent.git", "https://example.invalid/org/repo.git", .Https)
+        assert git_cache_unit_fault_contains(clone_res, "cannot create Git mirror staging directory")
+        assert git_cache_unit_fault_contains(clone_res, want)
+    }
+}
+
+test "pkg_git clone reports timeout and I/O faults without falling back to a full clone" {
+    let denied = std.sys.io(.Denied, "")
+    assert pkg_git_io_fault("/usr/bin/git", "fetch", denied).why == blood.drive_core.io_error_text(denied, "/usr/bin/git")
+    let url = "https://example.invalid/org/repo.git"
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let root = git_cache_temp_root("pkg-git-clone-fault")?
+        defer pkg_git_remove_tree(root)
+        let exe = pkg_git_exe()?
+        let cases: Vec<(str, CloneStubMode, str)> = [
+            ("tmo", .Timeout, "$exe clone $url timed out after ${PKG_GIT_TIMEOUT_NS / 1_000_000_000}s"),
+            ("den", .Denied, blood.drive_core.io_error_text(denied, exe)),
+            ("auth", .Auth, "credential.helper"),
+            ("redir", .Redirect, "remote redirected"),
+        ]
+        for (name, mode, needle) in cases {
+            let log = "$root/$name.log"
+            let res = provide { CloneStubProcess(log, mode) } { try pkg_git_clone_mirror_locked(root, "$root/$name.git", url, .Https) }
+            assert git_cache_unit_fault_contains(res, "clone")
+            assert git_cache_unit_fault_contains(res, url)
+            assert git_cache_unit_fault_contains(res, needle)
+            assert std.sys.Fs.read_text(log)? == "partial\n"
+            assert !std.sys.Fs.exists("$root/$name.git")?
+        }
+        provide { CloneStubProcess("$root/fb.log", .RejectFilter) } { pkg_git_clone_mirror_locked(root, "$root/fb.git", url, .Https)? }
+        assert std.sys.Fs.read_text("$root/fb.log")? == "partial\nfull\n"
+        assert std.sys.Fs.exists("$root/fb.git")?
+    }
+}

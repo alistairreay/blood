@@ -1,0 +1,272 @@
+namespace otel.grpc
+
+test "OTLP service paths select the v1 Export methods" {
+    let root = "/opentelemetry.proto.collector"
+    assert TRACE_PATH == "$root.trace.v1.TraceService/Export"
+    assert METRICS_PATH == "$root.metrics.v1.MetricsService/Export"
+    assert LOGS_PATH == "$root.logs.v1.LogsService/Export"
+}
+
+test "gRPC environment preserves ordered metadata and redacts values" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "bad://ignored")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_PROTOCOL", " GrPc\t")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_COMPRESSION", "\tGZip ")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_TIMEOUT", " 42\t")
+        let raw = " X-Tag=first,x-tag=second,Authorization=Bearer%20hidden\t"
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_HEADERS", raw)
+        let cfg = Config.from_env()?
+        let opts = cfg.call_options()?
+        assert opts.compression is .Gzip
+        assert opts.deadline is .Timeout(42_000_000)
+        let tags: Vec<str> = opts.metadata.get_all("x-tag")
+        assert tags.len() == 2
+        assert tags[0] == "first"
+        assert tags[1] == "second"
+        assert opts.metadata.get("authorization") == .Some("Bearer hidden")
+        let text = std.text.show(cfg)
+        let exporter = Exporter.new(move cfg)
+        for shown in [text, std.text.show(exporter)] {
+            assert shown.contains("<REDACTED>")
+            assert !shown.contains("hidden")
+            assert !shown.contains("first")
+            assert !shown.contains("second")
+            assert shown.contains("Authorization")
+        }
+    }
+}
+
+test "gRPC call options use a 10s default, inherit None and refuse nonpositive durations" {
+    let opts = Config {}.call_options()?
+    assert opts.deadline is .Timeout(10_000_000_000)
+    assert opts.compression is .Identity
+    assert opts.metadata.len() == 0
+    assert Config { timeout: .None }.call_options()?.deadline is .None
+    for d in [std.time.millis(0), std.time.millis(-1)] {
+        let cfg = Config { timeout: .Some(d) }
+        assert (try cfg.call_options()) is .Err(.InvalidConfig)
+    }
+}
+
+test "gRPC rejects malformed generic settings" {
+    for (key, value) in [
+        ("PROTOCOL", "http/protobuf"), ("COMPRESSION", "br"), ("HEADERS", "missing"),
+        ("HEADERS", "=empty"), ("TIMEOUT", "0"), ("TIMEOUT", "-1"), ("TIMEOUT", "1x"),
+        ("TIMEOUT", "999999999999999999999999"),
+    ] {
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_$key", value)
+            assert (try Config.from_env()) is .Err(.InvalidConfig)
+        }
+    }
+}
+
+test "call options enforce text metadata rules after decoding" {
+    for pair in ["bad key=x", "Grpc-Timeout=3", "foo-BIN=x", "key=a%0Ab"] {
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_HEADERS", pair)
+            let cfg = Config.from_env()?
+            assert (try cfg.call_options()) is .Err(.InvalidConfig)
+        }
+    }
+}
+
+// One unary HTTP/2 exchange per connection, with no dynamic header table shared across cases.
+priv struct Call {
+    priv headers: Vec<u8> = [],
+    priv data: Vec<u8> = [],
+}
+
+priv fn has(bytes: [u8], text: str) -> bool {
+    std.bytes.find(bytes, 0, bytes.len(), text) < bytes.len()
+}
+
+priv fn frame(mut out: Vec<u8>, kind: u8, flags: u8, stream: u32, data: [u8]) {
+    out.push_u32_be((data.len().to_u32() << 8) | kind.to_u32())
+    out.push(flags)
+    out.push_u32_be(stream)
+    out.push_bytes(data)
+}
+
+priv fn read_exact(fd: std.os.Fd, count: u64) -> Vec<u8>
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let out = std.text.Builder.with_capacity(count).into_bytes()
+    while out.len() < count {
+        if std.sys.Net.recv_upto(fd, mut out, count - out.len())? == 0 {
+            fail std.sys.io_of(std.os.EIO, "")
+        }
+    }
+    out.into_vec()
+}
+
+priv fn wait_for_peer(listener: std.os.Fd) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll)?
+    let fd = listener.borrow().raw_fd()
+    std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    if std.sys.Poll.wait(mut poll, mut events, .Some(2_000_000_000))? == 0 {
+        fail std.sys.io_of(std.os.ETIMEDOUT, "")
+    }
+}
+
+priv fn collector(listener: std.os.Fd) -> Call
+    needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    wait_for_peer(listener)?
+    let fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move fd)
+    let _ = read_exact(fd, 24)?
+    let call = Call {}
+    let stream = loop {
+        let head = read_exact(fd, 9)?
+        let size = std.bytes.load_u32_be(head, 0) >> 8
+        let data = read_exact(fd, size.to_u64())?
+        let id = std.bytes.load_u32_be(head, 5)
+        if head[3] == 4 && head[4] == 0 {
+            // Empty SETTINGS and acknowledgement of the client's SETTINGS.
+            std.sys.Net.send(fd, b"\0\0\0\x04\0\0\0\0\0\0\0\0\x04\x01\0\0\0\0")?
+        }
+        if head[3] == 1 { call.headers.push_bytes(data) }
+        if head[3] == 0 { call.data.push_bytes(data) }
+        if id != 0 && (head[4] & 1) != 0 { break id }
+    }
+    let reply: Vec<u8> = []
+    // HPACK static :status 200, literal content-type and grpc-status trailers.
+    frame(mut reply, 1, 4, stream, b"\x88\x0f\x10\x10application/grpc")
+    if has(call.headers, "unavailable") {
+        frame(mut reply, 1, 5, stream, b"\0\x0bgrpc-status\x02\x31\x34\0\x0cgrpc-message\x04busy")
+    } else {
+        if has(call.headers, "truncated") {
+            frame(mut reply, 0, 0, stream, b"\0\0\0\0\x01\x0a")
+        } else {
+            frame(mut reply, 0, 0, stream, b"\0\0\0\0\x04\x0a\x02\x08\x01")
+        }
+        frame(mut reply, 1, 5, stream, b"\0\x0bgrpc-status\x01\x30")
+    }
+    std.sys.Net.send(fd, reply)?
+    // Read the peer's SETTINGS acknowledgement before closing to avoid a TCP reset.
+    let rest = std.text.Builder.new().into_bytes()
+    while std.sys.Net.recv(fd, mut rest)? > 0 { rest.clear() }
+    call
+}
+
+priv fn check_empty(exp: Exporter, mut ch: grpc.Channel)
+    needs { std.test.Asserts, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { otel.Error, grpc.Status } {
+    assert exp.export_traces(mut ch, otel.ExportTraceRequest {})?.partial_success is .None
+    assert exp.export_spans(mut ch, otel.Resource {}, [])?.partial_success is .None
+    assert exp.export_metrics(mut ch, otel.ExportMetricsRequest {})?.partial_success is .None
+    assert exp.export_logs(mut ch, otel.ExportLogsRequest {})?.partial_success is .None
+    let invalid = Exporter.new(Config { headers: otel.parse_headers_env("bad key=x")? })
+    let m = otel.Metric { name: "", data: .Gauge(otel.Gauge {}) }
+    let group = otel.ScopeMetrics { metrics: [move m] }
+    let res = otel.ResourceMetrics { scope_metrics: [move group] }
+    let req = otel.ExportMetricsRequest { resource_metrics: [move res] }
+    assert try { let _ = exp.export_metrics(mut ch, req)?; false } catch {
+        otel.Error.Encode => true,
+        err => fail err,
+    }
+    assert try { let _ = invalid.export_metrics(mut ch, req)?; false } catch {
+        otel.Error.InvalidConfig => true,
+        err => fail err,
+    }
+}
+
+test "unary gRPC sends the selected signal and separates codec and remote failures" {
+    let tracer = otel.Tracer.seeded(otel.TracerConfig {}, 5)
+    let spans = [tracer.start_root("sent", 1).finish(2).get()?]
+    let scope = otel.ScopeSpans { spans: [tracer.start_root("trace", 3).finish(4).get()?] }
+    let traces = otel.ExportTraceRequest {
+        resource_spans: [otel.ResourceSpans { scope_spans: [move scope] }],
+    }
+    let point = otel.NumberDataPoint { time_unix_nano: 1, value: .Some(.Int(42)) }
+    let data = otel.MetricData.Gauge(otel.Gauge { data_points: [move point] })
+    let ms = otel.ScopeMetrics { metrics: [otel.Metric { name: "requests", data }] }
+    let metrics = otel.ExportMetricsRequest {
+        resource_metrics: [otel.ResourceMetrics { scope_metrics: [move ms] }],
+    }
+    let record = otel.LogRecord { body: .Some(.Str("delivered")) }
+    let ls = otel.ScopeLogs { log_records: [move record] }
+    let logs = otel.ExportLogsRequest {
+        resource_logs: [otel.ResourceLogs { scope_logs: [move ls] }],
+    }
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let addr = std.sys.SocketAddr.localhost(0)
+        let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let cases = ["gzip", "plain", "metrics", "logs", "unavailable", "truncated"]
+        for tenant in cases {
+            let cfg = Config {
+                headers: otel.parse_headers_env("X-Tenant=$tenant")?,
+                compression: if tenant == "gzip" { .Gzip } else { .Identity },
+                timeout: if tenant == "plain" { .Some(std.time.millis(2000)) } else { .None },
+            }
+            let exp = Exporter.new(move cfg)
+            let expected = if tenant == "plain" { otel.encode_spans_proto(otel.Resource {}, spans) }
+                else if tenant == "metrics" { otel.encode_export_metrics_request(metrics)? }
+                else if tenant == "logs" { otel.encode_export_logs_request(logs) }
+                else { otel.encode_export_trace_request(traces) }
+            scope {
+                let server = fork { collector(listener)? }
+                let path = if tenant == "metrics" { METRICS_PATH }
+                    else if tenant == "logs" { LOGS_PATH } else { TRACE_PATH }
+                defer {
+                    let result = std.tasks.Task.join(move server)
+                    if result is .Ok(call) {
+                        assert has(call.headers, path)
+                        let key = std.bytes.of_str("x-tenant")
+                        key.push(tenant.len().to_u8())
+                        key.push_bytes(tenant)
+                        assert has(call.headers, key.to_str()?)
+                        let limit = if tenant == "plain" { "2S" } else { "3S" }
+                        assert has(call.headers, "grpc-timeout\x02$limit")
+                        assert call.data.len() > 5
+                        let payload = call.data.view_of()[5..]
+                        assert std.bytes.load_u32_be(call.data, 1).to_u64() == payload.len()
+                        if tenant == "gzip" {
+                            assert has(call.headers, "grpc-encoding\x04gzip")
+                            assert call.data[0] == 1
+                            assert std.compress.gzip.decompress(payload, 8192)? == expected
+                        } else {
+                            assert !has(call.headers, "grpc-encoding")
+                            assert call.data[0] == 0
+                            assert payload == expected.view_of()
+                        }
+                    } else { std.test.fail_msg("gRPC collector failed to read the call") }
+                }
+                let settings = grpc.ChannelConfig.cleartext("127.0.0.1", port)?
+                let options = settings.with_private_ips().with_default_timeout_ms(3_000)
+                let ch = grpc.Channel.open(move options)?
+                defer grpc.Channel.close(move ch)
+                if tenant == "gzip" { check_empty(exp, mut ch)? }
+                if tenant == "plain" {
+                    let res = exp.export_spans(mut ch, otel.Resource {}, spans)?
+                    assert res.partial_success.get()?.rejected_spans == 1
+                } else if tenant == "metrics" {
+                    let res = exp.export_metrics(mut ch, metrics)?
+                    assert res.partial_success.get()?.rejected_data_points == 1
+                } else if tenant == "logs" {
+                    let res = exp.export_logs(mut ch, logs)?
+                    assert res.partial_success.get()?.rejected_log_records == 1
+                } else if tenant == "unavailable" {
+                    assert try { let _ = exp.export_traces(mut ch, traces)?; false } catch {
+                        grpc.Status { code, message, .. } => {
+                            assert code is .Unavailable
+                            message == "busy"
+                        },
+                        err => fail err,
+                    }
+                } else if tenant == "truncated" {
+                    assert try { let _ = exp.export_traces(mut ch, traces)?; false } catch {
+                        otel.Error.Proto => true,
+                        err => fail err,
+                    }
+                } else {
+                    let res = exp.export_traces(mut ch, traces)?
+                    assert res.partial_success.get()?.rejected_spans == 1
+                }
+            }
+        }
+    }
+}

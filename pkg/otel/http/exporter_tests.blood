@@ -1,0 +1,551 @@
+namespace otel.http
+
+priv fn reply(status: u16, move body: Vec<u8> = []) -> http.StubReply {
+    .Ok { status, headers: http.ClientHeaders.new(), body: move body }
+}
+
+priv fn stub(move response: http.StubReply) -> http.ClientStubConfig {
+    http.ClientStubConfig { routes: [http.StubRoute { matcher: .Any, reply: move response }] }
+}
+
+priv fn span(name: str = "work") -> otel.SpanData {
+    let tracer = otel.Tracer.seeded(otel.TracerConfig {}, 99)
+    let s = tracer.start_root(name, 1)
+    otel.SpanData {
+        context: s.context, name: name.clone(), start_time_unix_nano: 1, end_time_unix_nano: 2,
+    }
+}
+
+priv struct History {
+    priv calls: Vec<http.ClientRequest> = [],
+    priv opened: u64 = 0,
+    priv closed: u64 = 0,
+    priv sleeps: Vec<i64> = [],
+}
+
+priv struct Recorder {
+    priv state: std.sync.Shared<std.sync.Mutex<History>>,
+}
+
+priv fn new_recorder() -> Recorder {
+    Recorder { state: std.sync.Shared.new_mutex<History>(History {}) }
+}
+
+priv fn close_recorder(move r: Recorder) {
+    let Recorder { state } = move r
+    std.sync.Shared.release_mutex(move state)
+}
+
+priv fn history(r: Recorder) -> History {
+    std.sync.Shared.with_mutex<History, History>(r.state) { mut h => h.clone() }
+}
+
+priv fn check_calls(r: Recorder, calls: u64) needs { std.test.Asserts } {
+    let h = history(r)
+    assert h.calls.len() == calls
+    assert h.opened == h.closed
+    for req in h.calls { assert req.method is .Post }
+}
+
+priv fn body(req: http.ClientRequest) -> Vec<u8> fails { NotFound } {
+    let .Bytes(bytes) = req.body else { fail NotFound {} }
+    bytes.clone()
+}
+
+@derive(Copy)
+priv enum ResponseFault { Malformed, Large }
+
+@derive(Copy)
+priv enum DuringCall { None, Add, Drain, Fault(u16, ResponseFault) }
+
+priv layer Capture(
+    recorder: Recorder,
+    action: DuringCall,
+    batch: otel.SharedBatchProcessor,
+): http.Client needs { http.Client, std.Log } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        std.Log.info("sending telemetry")
+        std.sync.Shared.with_mutex<History, ()>(recorder.state) { mut h =>
+            h.calls.push(req.clone())
+        }
+        match action {
+            .None => (),
+            .Add => { let _ = batch.on_end(span("later")) },
+            .Drain => { let _ = batch.drain_all() },
+            .Fault(status, kind) => fail response_error(status, kind),
+        }
+        let response = http.Client.open(req)?
+        std.sync.Shared.with_mutex<History, ()>(recorder.state) { mut h => h.opened += 1 }
+        move response
+    }
+
+    fn close_body(move h: http.BodyHandle) fails { http.ClientError } {
+        http.Client.close_body(move h)?
+        std.sync.Shared.with_mutex<History, ()>(recorder.state) { mut log => log.closed += 1 }
+    }
+
+    ..
+}
+
+priv layer SleepLog(recorder: Recorder): std.sys.Clock needs { std.sys.Clock } {
+    fn sleep(d: std.time.Duration) {
+        std.sync.Shared.with_mutex<History, ()>(recorder.state) { mut h => h.sleeps.push(d.ns) }
+        std.sys.Clock.sleep(d)
+    }
+    ..
+}
+
+priv fn shared_batch() -> otel.SharedBatchProcessor {
+    otel.SharedBatchProcessor.new(otel.Resource {}, otel.BatchConfig { max_export_batch_size: 2 })
+}
+
+priv fn partial(n: u8) -> Vec<u8> {
+    [10, 10, 8, n, 18, 6, 's', 'e', 'c', 'r', 'e', 't']
+}
+
+priv fn json_partial() -> Vec<u8> {
+    std.bytes.of_str(r#"{"partialSuccess":{"rejectedSpans":"1","errorMessage":"secret"}}"#)
+}
+
+priv fn call_error(mut exporter: Exporter) -> Error
+    needs { http.Client, std.sys.Clock } fails { Error, otel.Error, NotFound } {
+    try {
+        let _ = exporter.export_spans(otel.Resource {}, [span()])?
+        fail NotFound {}
+    } catch {
+        Error.Transport { status, retryable, message } => .Transport { status, retryable, message },
+        Error.InvalidDuration { field } => .InvalidDuration { field },
+        err => fail err,
+    }
+}
+
+test "gzip batches count partial success, skip empty input and drop failed exports" {
+    let r = new_recorder()
+    defer close_recorder(move r)
+    let shared = shared_batch()
+    defer otel.SharedBatchProcessor.release(move shared)
+    let cfg = otel.BatchConfig { max_export_batch_size: 2, scheduled_delay_ms: 1000 }
+    let batch = otel.BatchProcessor.new(otel.Resource {}, cfg)
+    let exp = Exporter.new(Config { compression: .Gzip })
+    provide { std.sys.Clock.Test, std.Log.Null } {
+        std.sys.Clock.Test.advance(std.time.millis(2000))
+        provide { http.Client.Stub(stub(reply(200, partial(1)))) } {
+            provide { Capture(r, .None, shared) } {
+                assert exp.export_traces(otel.ExportTraceRequest {})?.partial_success is .None
+                assert exp.export_spans(otel.Resource {}, [])?.partial_success is .None
+                check_calls(r, 0)
+                for i in 0..5 { assert batch.on_end(span()) }
+                assert exp.flush_batch(mut batch)?.partial_success.get()?.rejected_spans == 1
+                assert batch.len() == 3
+                assert exp.flush_batch(mut batch)?.partial_success.get()?.rejected_spans == 1
+                assert batch.len() == 1
+                assert !batch.should_flush(2999)
+                assert batch.should_flush(3000)
+                let stats = exp.flush_all(mut batch)?
+                assert stats == otel.BatchStats { enqueued: 5, exported: 2, rejected: 3 }
+                check_calls(r, 3)
+                for req in history(r).calls {
+                    assert req.headers.get("Content-Encoding") == .Some("gzip")
+                    let raw = std.compress.gzip.decompress(body(req)?, 8192)?
+                    assert otel.decode_export_trace_request(raw)?.resource_spans.len() == 1
+                }
+            }
+        }
+        provide { http.Client.Stub(stub(reply(400))) } {
+            provide { Capture(r, .None, shared) } {
+                assert batch.on_end(span())
+                assert try { let _ = exp.flush_batch(mut batch)?; false } catch {
+                    Error.Transport { status: .Some(400), retryable: false, .. } => true,
+                    err => fail err,
+                }
+                assert batch.stats().export_errors == 1
+                assert batch.stats().dropped == 1
+                check_calls(r, 4)
+            }
+        }
+    }
+}
+
+test "shared flush stops at the initial count or an intervening drain" {
+    let r = new_recorder()
+    defer close_recorder(move r)
+    let b = shared_batch()
+    defer otel.SharedBatchProcessor.release(move b)
+    let exp = Exporter.new()
+    provide { std.Log.Null, std.sys.Clock.Fixed, http.Client.Stub(stub(reply(200))) } {
+        provide { Capture(r, .Add, b) } {
+            assert exp.flush_shared_all(b)? == otel.BatchStats {}
+            check_calls(r, 0)
+            for i in 0..3 { assert b.on_end(span()) }
+            let stats = exp.flush_shared_all(b)?
+            assert stats.exported == 3
+            assert stats.queued == 2
+            check_calls(r, 2)
+            for s in b.drain_all() { assert s.name == "later" }
+        }
+        provide { Capture(r, .Drain, b) } {
+            for i in 0..4 { assert b.on_end(span()) }
+            let stats = exp.flush_shared_all(b)?
+            assert stats.exported == 5
+            assert stats.queued == 0
+            check_calls(r, 3)
+        }
+    }
+}
+
+test "shared JSON flush accumulates quoted rejections across batches" {
+    let r = new_recorder()
+    defer close_recorder(move r)
+    let b = shared_batch()
+    defer otel.SharedBatchProcessor.release(move b)
+    let exp = Exporter.new(Config { protocol: .Json })
+    let server = stub(reply(200, json_partial()))
+    provide { std.Log.Null, std.sys.Clock.Fixed, http.Client.Stub(move server) } {
+        provide { Capture(r, .None, b) } {
+            for i in 0..3 { assert b.on_end(span()) }
+            let stats = exp.flush_shared_all(b)?
+            assert stats == otel.BatchStats { enqueued: 3, exported: 1, rejected: 2 }
+            check_calls(r, 2)
+        }
+    }
+}
+
+test "partial trace success is terminal for protobuf and JSON" {
+    for protocol in [Protocol.Protobuf, .Json] {
+        let data = if protocol is .Json { json_partial() } else { partial(1) }
+        let r = new_recorder()
+        defer close_recorder(move r)
+        let b = shared_batch()
+        defer otel.SharedBatchProcessor.release(move b)
+        let exp = Exporter.new(Config { protocol, max_retries: 3 })
+        let server = stub(reply(200, move data))
+        provide { std.Log.Null, std.sys.Clock.Fixed, http.Client.Stub(move server) } {
+            provide { Capture(r, .None, b) } {
+                let resp = exp.export_spans(otel.Resource {}, [span()])?
+                assert resp.partial_success.get()?.rejected_spans == 1
+                check_calls(r, 1)
+            }
+        }
+    }
+}
+
+test "transport errors and timeouts retry but TLS errors fail immediately" {
+    let cases: [(http.StubReply, u64, str); 3] = [
+        (.Err { kind: .Transport { detail: "secret" } }, 4, "OTLP transport error"),
+        (.Err { kind: .Timeout { phase: .Header } }, 4, "OTLP request timeout"),
+        (.Err { kind: .Tls { kind: .BadCert, detail: "secret" } }, 1, "OTLP TLS error"),
+    ]
+    for (response, calls, msg) in cases {
+        let r = new_recorder()
+        defer close_recorder(move r)
+        let b = shared_batch()
+        defer otel.SharedBatchProcessor.release(move b)
+        let exp = Exporter.new(Config { max_retries: 3 })
+        let server = stub(response.clone())
+        provide { std.Log.Null, std.sys.Clock.Fixed, http.Client.Stub(move server) } {
+            provide { Capture(r, .None, b) } {
+                assert call_error(mut exp)? == .Transport {
+                    status: .None, retryable: calls > 1, message: msg.clone(),
+                }
+                check_calls(r, calls)
+            }
+        }
+    }
+}
+
+test "retry sleeps honor bounds, Retry-After and saturating backoff" {
+    let max = std.i64.MAX
+    let near: i64 = 9_223_372_036_854_000_000
+    let cases: [(i64, i64, Vec<i64>); 8] = [
+        (2, 1, []), (7, 7, [7, 7]), (0, 0, []), (1, 9_000_000_000, [9_000_000_000, 9_000_000_000]),
+        (near, max, [near, max]), (near, max, [near, max]),
+        (1, 9_000_000_000, [2_000_000_000, 2_000_000_000]), (100, 1000, [100, 200]),
+    ]
+    for i in 0..cases.len() {
+        let (initial, cap, sleeps) = cases[i]
+        let r = new_recorder()
+        defer close_recorder(move r)
+        let b = shared_batch()
+        defer otel.SharedBatchProcessor.release(move b)
+        let headers = http.ClientHeaders.new()
+        if i == 3 { headers.append("Retry-After", "10")? }
+        if i == 6 { headers.append("Retry-After", "2")? }
+        let response: http.StubReply = if i == 5 {
+            .Err { kind: .Transport { detail: "secret" } }
+        } else { .Ok { status: 503, headers: move headers, body: [] } }
+        let server = stub(move response)
+        let exp = Exporter.new(Config {
+            max_retries: 2, initial_backoff: std.time.Duration { ns: initial },
+            max_backoff: std.time.Duration { ns: cap },
+        })
+        provide { std.Log.Null, std.sys.Clock.Fixed, http.Client.Stub(move server) } {
+            provide { SleepLog(r), Capture(r, .None, b) } {
+                let error = call_error(mut exp)?
+                if i == 0 {
+                    assert error == .InvalidDuration { field: "max_backoff" }
+                    check_calls(r, 0)
+                } else {
+                    assert error is .Transport { retryable: true, .. }
+                    if i != 5 { assert error is .Transport { status: .Some(503), .. } }
+                    check_calls(r, 3)
+                }
+                assert history(r).sleeps == sleeps
+            }
+        }
+    }
+}
+
+priv fn metric(name: str) -> otel.ExportMetricsRequest {
+    let m = otel.Metric { name: name.clone(), data: .Gauge(otel.Gauge {}) }
+    let group = otel.ScopeMetrics { metrics: [move m] }
+    let res = otel.ResourceMetrics { scope_metrics: [move group] }
+    otel.ExportMetricsRequest { resource_metrics: [move res] }
+}
+
+priv fn logs() -> otel.ExportLogsRequest {
+    let record = otel.LogRecord { body: .Some(.Str("sent")) }
+    let group = otel.ScopeLogs { log_records: [move record] }
+    let res = otel.ResourceLogs { scope_logs: [move group] }
+    otel.ExportLogsRequest { resource_logs: [move res] }
+}
+
+test "metrics and logs validate before encoding and post gzip to signal URLs" {
+    let r = new_recorder()
+    defer close_recorder(move r)
+    let b = shared_batch()
+    defer otel.SharedBatchProcessor.release(move b)
+    let exp = Exporter.new(Config { compression: .Gzip })
+    let m = metric("requests")
+    let l = logs()
+    provide { std.Log.Null, std.sys.Clock.Fixed } {
+        provide { http.Client.Stub(stub(reply(200, partial(2)))) } {
+            provide { Capture(r, .None, b) } {
+                assert exp.export_metrics(otel.ExportMetricsRequest {})?.partial_success is .None
+                assert exp.export_logs(otel.ExportLogsRequest {})?.partial_success is .None
+                let json = Exporter.new(Config { protocol: .Json })
+                let bad = Exporter.new(Config { headers: [header("Host", "x")] })
+                let invalid = metric("")
+                assert try { let _ = json.export_metrics(invalid)?; false } catch {
+                    Error.UnsupportedProtocol => true,
+                    err => fail err,
+                }
+                assert try { let _ = json.export_logs(l)?; false } catch {
+                    Error.UnsupportedProtocol => true,
+                    err => fail err,
+                }
+                assert try { let _ = bad.export_metrics(invalid)?; false } catch {
+                    Error.InvalidHeader => true,
+                    err => fail err,
+                }
+                assert try { let _ = bad.export_logs(l)?; false } catch {
+                    Error.InvalidHeader => true,
+                    err => fail err,
+                }
+                assert try { let _ = exp.export_metrics(invalid)?; false } catch {
+                    otel.Error.Encode => true,
+                    err => fail err,
+                }
+                check_calls(r, 0)
+                assert exp.export_metrics(m)?.partial_success.get()?.rejected_data_points == 2
+                assert exp.export_logs(l)?.partial_success.get()?.rejected_log_records == 2
+                check_calls(r, 2)
+                let calls = history(r).calls
+                assert calls[0].url == "http://127.0.0.1:4318/v1/metrics"
+                assert calls[1].url == "http://127.0.0.1:4318/v1/logs"
+                for req in calls { assert req.headers.get("content-encoding") == .Some("gzip") }
+                let mp = std.compress.gzip.decompress(body(calls[0])?, 8192)?
+                let lp = std.compress.gzip.decompress(body(calls[1])?, 8192)?
+                assert mp == otel.encode_export_metrics_request(m)?
+                assert lp == otel.encode_export_logs_request(l)
+            }
+        }
+        provide { http.Client.Stub(stub(reply(200))) } {
+            provide { Capture(r, .None, b) } {
+                assert exp.export_metrics(m)?.partial_success is .None
+                assert exp.export_logs(l)?.partial_success is .None
+                check_calls(r, 4)
+            }
+        }
+    }
+}
+
+priv layer RefuseDial(count: std.sync.Shared<std.sync.Mutex<u64>>)
+    : std.sys.Net needs { std.sys.Net } {
+    fn connect(_addr: std.sys.SocketAddr, _timeout: Option<std.os.Timespec>)
+        -> std.os.Fd fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<u64, ()>(count) { mut n => n += 1 }
+        fail std.sys.io_of(std.os.ECONNREFUSED, "")
+    }
+    fn connect_start(_addr: std.sys.SocketAddr)
+        -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<u64, ()>(count) { mut n => n += 1 }
+        fail std.sys.io_of(std.os.ECONNREFUSED, "")
+    }
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    ..
+}
+
+test "ClientFetch dials IPv4 loopback and rejects unsafe URLs before connecting" {
+    let count = std.sync.Shared.new_mutex<u64>(0)
+    defer std.sync.Shared.release_mutex(move count)
+    let allowed = "http://127.0.0.1:4318"
+    provide { std.sys.Host, http.DnsLookup } {
+        provide { RefuseDial(count) } {
+            for url in [
+                allowed.clone(), "http://[::1]:4318", "http://127.0.0.1:0", "$allowed/a[0]",
+            ] {
+                let cfg = Config { endpoint: .Exact(url.clone()) }
+                provide { http.ClientFetch(cfg.client_fetch_config()) } {
+                    let result = try http.Client.get(url)
+                    if url == allowed {
+                        assert result is .Err(.Request { kind: .Connect, .. })
+                    } else if url == "http://[::1]:4318" {
+                        assert result is .Err(.Request { kind: .Insecure, .. })
+                    } else {
+                        assert result is .Err(.Request { kind: .InvalidUrl, .. })
+                    }
+                    let attempts = std.sync.Shared.with_mutex<u64, u64>(count) { mut n => n }
+                    assert attempts == 1
+                }
+            }
+        }
+    }
+}
+
+priv struct Post {
+    priv headers: str,
+    priv payload: Vec<u8>,
+}
+
+priv fn receive_post(listener: std.os.Fd) -> Post
+    needs { std.sys.Net, std.sys.Poll }
+    fails { std.sys.IoError, std.Malformed, NotFound, std.Overflow } {
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll)?
+    let fd = listener.borrow().raw_fd()
+    std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    if std.sys.Poll.wait(mut poll, mut events, .Some(2_000_000_000))? == 0 {
+        fail std.sys.io_of(std.os.ETIMEDOUT, "")
+    }
+    let socket = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move socket)
+    let buffer = std.text.Builder.with_capacity(2048).into_bytes()
+    let start = loop {
+        if std.sys.Net.recv(socket, mut buffer)? == 0 { fail NotFound {} }
+        let bytes = buffer.view_of()
+        let pos = std.bytes.find(bytes, 0, bytes.len(), "\r\n\r\n")
+        if pos < bytes.len() { break pos + 4 }
+        if bytes.len() > 8192 { fail NotFound {} }
+    }
+    let headers = std.text.ascii_lower_str(std.bytes.to_str(buffer.view_of()[..start])?)
+    let prefix = "\r\ncontent-length: "
+    let at = headers.find(prefix)? + prefix.len()
+    let size = std.bytes.parse_u64(headers, 10, mut at)?
+    if size > 8192 { fail NotFound {} }
+    while buffer.len() < start + size {
+        if std.sys.Net.recv(socket, mut buffer)? == 0 { fail NotFound {} }
+    }
+    let payload: Vec<u8> = []
+    payload.push_bytes(buffer.view_of()[start..(start + size)])
+    std.sys.Net.send(socket, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
+    Post { headers, payload }
+}
+
+test "loopback receives a gzip protobuf span and a plain JSON span" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let addr = std.sys.SocketAddr.localhost(0)
+        let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let base = "http://127.0.0.1:$port/v1/traces"
+        for protocol in [Protocol.Protobuf, .Json] {
+            let url = if protocol is .Json { "$base/json" } else { base.clone() }
+            let cfg = Config {
+                endpoint: .Exact(url), protocol, max_retries: 0,
+                compression: if protocol is .Json { .Identity } else { .Gzip },
+            }
+            let policy = cfg.client_fetch_config()
+            provide { http.ClientFetch(policy) } {
+                scope {
+                    let server = fork {
+                        let post: Option<Post> = try receive_post(listener)
+                        post
+                    }
+                    let exp = Exporter.new(move cfg)
+                    let spans = [span("loopback")]
+                    defer {
+                        let post = std.tasks.Task.join_ok(move server).get()?
+                        if protocol is .Json {
+                            assert post.headers.starts_with("post /v1/traces/json ")
+                            assert post.headers.contains("content-type: application/json\r\n")
+                            assert !post.headers.contains("content-encoding:")
+                            let _ = std.json.Doc.parse_bytes(post.payload)?
+                            assert post.payload.to_str()?.contains(r#""name":"loopback""#)
+                        } else {
+                            assert post.headers.starts_with("post /v1/traces ")
+                            let mime = "content-type: application/x-protobuf\r\n"
+                            assert post.headers.contains(mime)
+                            assert post.headers.contains("content-encoding: gzip")
+                            let raw = std.compress.gzip.decompress(post.payload, 8192)?
+                            let req = otel.decode_export_trace_request(raw)?
+                            let spans = req.resource_spans[0].scope_spans[0].spans
+                            assert spans.len() == 1
+                            assert spans[0] == span("loopback")
+                        }
+                    }
+                    let sent = exp.export_spans(otel.Resource {}, spans)?
+                    assert sent.partial_success is .None
+                }
+            }
+        }
+    }
+}
+
+test "private address refusals omit URL and address details" {
+    let err = http.ClientError.Request {
+        method: .Post, url: "http://host/secret",
+        kind: .PrivateAddress { host: "host", addr: "10.0.0.5" },
+    }
+    let (retry, msg) = classify_client_error(err)
+    assert !retry
+    assert msg == "OTLP private address refused"
+}
+
+priv fn response_error(status: u16, kind: ResponseFault) -> http.ClientError {
+    .Response {
+        method: .Post, url: "https://example.org/secret", status,
+        headers: http.ClientHeaders.new(), body: std.bytes.of_str("secret"),
+        kind: match kind {
+            .Malformed => .Malformed { detail: "secret" },
+            .Large => .BodyTooLarge { seen: 3, max: 2 },
+        },
+    }
+}
+
+test "response errors normalize status zero and never expose collector details" {
+    let cases: [(u16, ResponseFault, str); 3] = [
+        (0, .Large, "OTLP response too large"), (0, .Malformed, "OTLP malformed response"),
+        (502, .Malformed, "OTLP malformed response"),
+    ]
+    for (status, fault, msg) in cases {
+        let (retry, summary) = classify_client_error(response_error(status, fault))
+        assert !retry
+        assert summary == msg
+        let r = new_recorder()
+        defer close_recorder(move r)
+        let b = shared_batch()
+        defer otel.SharedBatchProcessor.release(move b)
+        let exp = Exporter.new(Config { max_retries: 2 })
+        provide { std.Log.Null, std.sys.Clock.Fixed, http.Client.Stub(stub(reply(200))) } {
+            provide { Capture(r, .Fault(status, fault), b) } {
+                let error = call_error(mut exp)?
+                assert error == .Transport {
+                    status: if status == 0 { .None } else { .Some(status) },
+                    retryable: false, message: msg.clone(),
+                }
+                check_calls(r, 1)
+            }
+        }
+    }
+}

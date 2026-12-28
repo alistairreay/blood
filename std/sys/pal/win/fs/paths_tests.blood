@@ -1,0 +1,213 @@
+/// Offline unit tests for `win_join_wide_rel`, `win_wide_pop_component`, and
+/// `win_classify_rel_base` in `std/sys/pal/win/fs/paths.blood`.
+namespace std
+
+priv fn wpt_join_rel(base: str, rel: str) -> str fails { std.sys.Utf16Invalid } {
+    let base_w: Vec<u16> = std.sys.utf8_to_utf16_nul(base)
+    let got: Vec<u16> = win_join_wide_rel(base_w.view_of(), rel)
+    assert got.len() > 0u64 && got[got.len() - 1u64] == 0u16
+    std.sys.utf16_to_utf8(got)?
+}
+
+priv fn wpt_pop_n(base: str, pops: u64) -> str fails { std.sys.Utf16Invalid } {
+    let base_w: Vec<u16> = std.sys.utf8_to_utf16_nul(base)
+    let out: Vec<u16> = Vec.with_capacity<u16>(base_w.len())
+    for u in base_w.view_of() {
+        if u == 0u16 { break }
+        out.push(if u == 47u16 { 92u16 } else { u })
+    }
+    let root_len: u64 = win_wide_slice_root_len(out.view_of(), out.len())
+    for _ in 0u64..pops {
+        win_wide_pop_component(mut out, root_len)
+    }
+    out.push(0u16)
+    std.sys.utf16_to_utf8(out)?
+}
+
+priv fn wpt_standalone(rel: str) -> str fails { std.sys.Utf16Invalid } {
+    let got: Vec<u16> = std.sys.to_win32_wide_path(rel)
+    assert got.len() > 0u64 && got[got.len() - 1u64] == 0u16
+    std.sys.utf16_to_utf8(got)?
+}
+
+test "win_wide_pop_component and win_join_wide_rel clamp volume-GUID, device, UNC, drive, and degenerate roots" {
+    let vol: str = "\\\\?\\Volume{11111111-2222-3333-4444-555555555555}"
+    let vol_root: str = "\\\\?\\Volume{11111111-2222-3333-4444-555555555555}\\"
+    let vol_sub: str = "\\\\?\\Volume{11111111-2222-3333-4444-555555555555}\\a\\b"
+
+    // Verbatim volume-GUID roots (with and without trailing backslash) never climb to `\\?`.
+    assert wpt_pop_n(vol_root, 1)? == vol_root
+    assert wpt_pop_n(vol_root, 3)? == vol_root
+    assert wpt_join_rel(vol_root, "foo")? == "${vol}\\foo"
+    assert wpt_join_rel(wpt_pop_n(vol_root, 1)?, "foo")? == "${vol}\\foo"
+    assert wpt_pop_n(vol, 1)? == vol
+    assert wpt_join_rel(vol, "foo")? == "${vol}\\foo"
+    // Once "\foo" is appended, win_wide_slice_root_len includes the root backslash (matching win_resolve_dotdot_wide).
+    assert wpt_pop_n(wpt_join_rel(vol, "foo")?, 1)? == vol_root
+    assert wpt_pop_n(vol_sub, 3)? == vol_root
+    assert wpt_join_rel(wpt_pop_n(vol_sub, 3)?, "foo")? == "${vol}\\foo"
+    assert wpt_pop_n("${vol}\\\\", 1)? == vol_root
+    assert wpt_pop_n("\\\\.\\PhysicalDrive0", 1)? == "\\\\.\\PhysicalDrive0"
+    assert wpt_join_rel("\\\\.\\PhysicalDrive0", "child")? == "\\\\.\\PhysicalDrive0\\child"
+
+    // Ordinary UNC and verbatim UNC roots.
+    assert wpt_pop_n("\\\\srv\\share\\", 1)? == "\\\\srv\\share\\"
+    assert wpt_pop_n("\\\\srv\\share\\", 3)? == "\\\\srv\\share\\"
+    assert wpt_join_rel("\\\\srv\\share\\", "child")? == "\\\\srv\\share\\child"
+    assert wpt_pop_n("\\\\srv\\share", 1)? == "\\\\srv\\share"
+    assert wpt_join_rel("\\\\srv\\share", "child")? == "\\\\srv\\share\\child"
+    assert wpt_pop_n("\\\\srv\\share\\a\\b", 3)? == "\\\\srv\\share\\"
+    assert wpt_pop_n("\\\\?\\UNC\\srv\\share\\", 1)? == "\\\\?\\UNC\\srv\\share\\"
+    assert wpt_join_rel("\\\\?\\UNC\\srv\\share\\", "child")? == "\\\\?\\UNC\\srv\\share\\child"
+    assert wpt_pop_n("\\\\?\\UNC\\srv\\share", 1)? == "\\\\?\\UNC\\srv\\share"
+    assert wpt_pop_n("\\\\?\\UNC\\srv\\share\\a\\b", 3)? == "\\\\?\\UNC\\srv\\share\\"
+
+    // Mixed-case verbatim UNC roots fold ASCII `UNC` while preserving prefix casing.
+    assert wpt_pop_n("\\\\?\\unc\\srv\\share\\", 1)? == "\\\\?\\unc\\srv\\share\\"
+    assert wpt_pop_n("\\\\?\\unc\\srv\\share\\", 2)? == "\\\\?\\unc\\srv\\share\\"
+    assert wpt_join_rel(wpt_pop_n("\\\\?\\unc\\srv\\share\\", 2)?, "child")? == "\\\\?\\unc\\srv\\share\\child"
+    assert wpt_pop_n("\\\\?\\unc\\srv\\share", 1)? == "\\\\?\\unc\\srv\\share"
+    assert wpt_join_rel("\\\\?\\unc\\srv\\share", "child")? == "\\\\?\\unc\\srv\\share\\child"
+    assert wpt_join_rel(wpt_pop_n(wpt_join_rel("\\\\?\\unc\\srv\\share", "a")?, 1)?, "b")? == "\\\\?\\unc\\srv\\share\\b"
+    assert wpt_pop_n("\\\\?\\Unc\\srv\\share\\a\\b", 3)? == "\\\\?\\Unc\\srv\\share\\"
+    assert wpt_pop_n("\\\\?\\uNc\\srv\\share\\", 3)? == "\\\\?\\uNc\\srv\\share\\"
+    assert wpt_pop_n("\\\\?\\unC\\srv\\share\\", 1)? == "\\\\?\\unC\\srv\\share\\"
+    assert wpt_pop_n("\\\\?\\unc\\srv", 1)? == "\\\\?\\unc\\srv"
+    assert wpt_pop_n("\\\\?\\unc\\srv", 2)? == "\\\\?\\unc\\srv"
+    assert wpt_pop_n("\\\\?\\unc\\", 1)? == "\\\\?\\unc\\"
+    assert wpt_join_rel("\\\\?\\unc\\", "child")? == "\\\\?\\unc\\child"
+
+    // Verbatim drive, drive-absolute, bare drive-relative, and single leading separator.
+    assert wpt_join_rel("\\\\?\\C:\\work\\sub", "a/./c.txt")? == "\\\\?\\C:\\work\\sub\\a\\c.txt"
+    assert wpt_join_rel(wpt_pop_n("\\\\?\\C:\\work\\sub", 4)?, "etc")? == "\\\\?\\C:\\etc"
+    assert wpt_pop_n("\\\\?\\C:\\", 1)? == "\\\\?\\C:\\"
+    assert wpt_join_rel("\\\\?\\C:\\", "child")? == "\\\\?\\C:\\child"
+    assert wpt_pop_n("\\\\?\\C:", 1)? == "\\\\?\\C:"
+    assert wpt_join_rel("\\\\?\\C:", "child")? == "\\\\?\\C:\\child"
+    assert wpt_pop_n("C:\\", 1)? == "C:\\"
+    assert wpt_join_rel("C:\\", "child")? == "C:\\child"
+    assert wpt_pop_n("C:", 1)? == "C:"
+    assert wpt_join_rel("C:", "child")? == "C:child"
+    assert wpt_join_rel("C:", "a/b")? == "C:a\\b"
+    assert wpt_pop_n("C:relative", 1)? == "C:"
+    assert wpt_pop_n("C:relative", 2)? == "C:"
+    assert wpt_join_rel("C:relative", "child")? == "C:relative\\child"
+    assert wpt_join_rel(wpt_pop_n("C:relative", 1)?, "child")? == "C:child"
+    assert wpt_pop_n("C:a\\b", 1)? == "C:a"
+    assert wpt_pop_n("\\", 1)? == "\\"
+    assert wpt_join_rel("\\", "child")? == "\\child"
+    assert wpt_pop_n("\\a\\b", 3)? == "\\"
+
+    // Forward-slash normalization, repeated `.`, degenerate short inputs, and embedded NUL in base.
+    assert wpt_join_rel(wpt_pop_n("//?/Volume{11111111-2222-3333-4444-555555555555}/a/b", 3)?, "x//y/./w")?
+        == "${vol}\\x\\y\\w"
+    assert wpt_pop_n("//srv/share/a", 3)? == "\\\\srv\\share\\"
+    assert wpt_pop_n("\\\\?\\", 1)? == "\\\\?\\"
+    assert wpt_join_rel("\\\\?\\", "child")? == "\\\\?\\child"
+    assert wpt_pop_n("\\\\.\\", 1)? == "\\\\.\\"
+    assert wpt_pop_n("\\\\", 1)? == "\\\\"
+    assert wpt_pop_n("\\\\srv", 1)? == "\\\\srv"
+    assert wpt_pop_n("", 1)? == ""
+    assert wpt_join_rel("", "child")? == "child"
+    assert wpt_pop_n(wpt_join_rel("", "a")?, 1)? == ""
+
+    let nul_base: Vec<u16> = std.sys.utf8_to_utf16_nul(vol_root)
+    let tail_w: Vec<u16> = std.sys.utf8_to_utf16_nul("ignored\\sub")
+    for u in tail_w.view_of() {
+        nul_base.push(u)
+    }
+    let nul_same: Vec<u16> = win_join_wide_rel(nul_base.view_of(), "")
+    assert nul_same.len() == vol_root.len() + 1u64 && nul_same[vol_root.len()] == 0u16
+    assert std.sys.utf16_to_utf8(nul_same)? == vol_root
+    let nul_child_want: str = "${vol}\\child"
+    let nul_child: Vec<u16> = win_join_wide_rel(nul_base.view_of(), "child")
+    assert nul_child.len() == nul_child_want.len() + 1u64 && nul_child[nul_child_want.len()] == 0u16
+    assert std.sys.utf16_to_utf8(nul_child)? == nul_child_want
+}
+
+test "win_join_wide_rel preserves trailing directory suffixes and anchors root-relative paths" {
+    for rel in ["file/", "file\\", "file//", "file/.", "file\\.", "file/./"] {
+        assert wpt_join_rel("C:\\dir", rel)? == "C:\\dir\\file\\"
+        assert wpt_join_rel("\\\\?\\C:\\dir", rel)? == "\\\\?\\C:\\dir\\file\\"
+    }
+    // Trailing backslash is kept only past the immutable root prefix.
+    assert wpt_join_rel(wpt_pop_n("\\\\?\\C:\\dir\\sub", 1)?, "file/")? == "\\\\?\\C:\\dir\\file\\"
+    assert wpt_join_rel(wpt_pop_n("\\\\?\\C:\\dir\\sub", 1)?, "file/.")? == "\\\\?\\C:\\dir\\file\\"
+    assert wpt_join_rel("C:\\dir", "/file/")? == "C:\\file\\"
+    assert wpt_join_rel("C:\\dir", "file.")? == "C:\\dir\\file."
+    assert wpt_join_rel("C:\\dir", ".")? == "C:\\dir\\"
+    assert wpt_join_rel("C:\\dir", "")? == "C:\\dir"
+    assert wpt_join_rel("C:", ".")? == "C:"
+    assert wpt_join_rel("C:", "./")? == "C:"
+    assert wpt_join_rel(wpt_pop_n("C:a", 1)?, ".")? == "C:"
+    assert wpt_join_rel(wpt_pop_n("C:a\\b", 1)?, ".")? == "C:a\\"
+    assert wpt_join_rel("", ".")? == ""
+    assert wpt_join_rel("\\\\?\\C:\\dir", "/")? == "\\\\?\\C:\\"
+
+    // Root-relative paths anchor to the base root across every root kind.
+    assert wpt_join_rel("\\\\?\\C:\\work\\sub", "/foo")? == "\\\\?\\C:\\foo"
+    assert wpt_join_rel("\\\\?\\C:\\work\\sub", "\\foo")? == "\\\\?\\C:\\foo"
+    assert wpt_join_rel("\\\\?\\C:\\work\\sub", "/")? == "\\\\?\\C:\\"
+    assert wpt_join_rel("C:\\work\\sub", "/foo")? == "C:\\foo"
+    assert wpt_join_rel("C:\\work\\sub", "\\foo\\bar")? == "C:\\foo\\bar"
+    assert wpt_join_rel("\\\\?\\UNC\\srv\\share\\a\\b", "/foo")? == "\\\\?\\UNC\\srv\\share\\foo"
+    assert wpt_join_rel("\\\\srv\\share\\a\\b", "\\foo")? == "\\\\srv\\share\\foo"
+    assert wpt_join_rel("\\\\?\\Volume{11111111-2222-3333-4444-555555555555}\\a\\b", "/foo")?
+        == "\\\\?\\Volume{11111111-2222-3333-4444-555555555555}\\foo"
+
+    // Drive-relative and rootless bases get a root backslash and clamp pops at it.
+    assert wpt_join_rel("C:relative", "/foo")? == "C:\\foo"
+    assert wpt_pop_n(wpt_join_rel("C:relative", "/")?, 1)? == "C:\\"
+    assert wpt_join_rel("C:", "/")? == "C:\\"
+    assert wpt_join_rel("rel\\dir", "/foo")? == "\\foo"
+    assert wpt_join_rel("", "/foo")? == "\\foo"
+    assert wpt_join_rel("\\a\\b", "/foo")? == "\\foo"
+}
+
+test "win_classify_rel_base distinguishes base, drive-relative, and standalone paths" {
+    for (rel, want) in [
+        ("D:foo.txt", "D:foo.txt"),
+        ("C:bar.txt", "C:bar.txt"),
+        ("D:", "D:"),
+        ("d:foo.txt", "d:foo.txt"),
+        ("D:sub/foo.txt", "D:sub\\foo.txt"),
+        ("D:a/../b", "D:a\\..\\b"),
+        ("a:foo", "a:foo"),
+    ] {
+        assert win_classify_rel_base(rel) is .DriveRel
+        assert wpt_standalone(rel)? == want
+    }
+    // Long drive-relative paths stay unprefixed (no invalid `\\?\D:...` prefix).
+    let long_rel = "D:"
+    for _ in 0..260 { long_rel.push("a") }
+    assert win_classify_rel_base(long_rel) is .DriveRel
+    assert wpt_standalone(long_rel)? == long_rel
+
+    for (rel, want) in [
+        ("D:/abs/file.txt", "D:\\abs\\file.txt"),
+        ("D:/abs/file/", "D:\\abs\\file\\"),
+        ("D:/other", "D:\\other"),
+        ("D:\\foo.txt", "D:\\foo.txt"),
+        ("\\\\srv\\share\\x", "\\\\srv\\share\\x"),
+        ("//srv/share/x", "\\\\srv\\share\\x"),
+        ("\\\\?\\E:\\x", "\\\\?\\E:\\x"),
+        ("///foo", "\\\\\\foo"),
+        ("\\\\", "\\\\"),
+    ] {
+        assert win_classify_rel_base(rel) is .Standalone
+        assert wpt_standalone(rel)? == want
+    }
+
+    // Non-drive-relative colon names and single-separator rooted paths stay base-relative.
+    for (rel, want) in [
+        ("1:foo.txt", "C:\\dir\\1:foo.txt"),
+        ("ab:foo", "C:\\dir\\ab:foo"),
+        (":foo", "C:\\dir\\:foo"),
+        ("./a:foo", "C:\\dir\\a:foo"),
+        ("\\foo.txt", "C:\\foo.txt"),
+    ] {
+        assert win_classify_rel_base(rel) is .Base
+        assert wpt_join_rel("C:\\dir", rel)? == want
+    }
+    assert win_classify_rel_base("child") is .Base
+}

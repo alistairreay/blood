@@ -1216,7 +1216,7 @@ test "budgeted lex_line and next cover every language, aliases, JSX, and multili
     assert_budget_lines("postgres", .Sql, ["SELECT pg_catalog.replace('aba','a','b')", "SELECT CAST(x AS pg_catalog.varchar(10))"])
     assert_budget_lines("swift", .Swift, ["/* outer /* inner */", "end */ struct S {}", "\"\"\"start", "end\"\"\""])
     assert_budget_lines("kotlin", .Kotlin, ["/* outer /* inner */", "end */ class C", "\"\"\"start", "end\\\"\"\" null"])
-    assert_budget_lines("yaml", .Config, ["count: 42 # total", "tag: '#draft", "enabled = true"])
+    assert_budget_lines("yaml", .Config, ["count: 42 # total", "tag: '#draft", "title: Don't cache # note", "enabled = true"])
     assert_budget_lines("generic", .Generic, ["struct Item // title", "/* start", "end */ let", "let s = 'unfinished"])
     assert_budget_lines("diff", .Diff, ["diff --git a/x b/x", "@@ -1,2 +1,2 @@", "+added", "-removed"])
     assert_budget_lines("js", .WebScript, ["export default async function f() {} /[/*]/.test(s);", "const x = 0x1f; // note", "const s = `a\u{24}{x}", "b`; const ok = 1;"])
@@ -4787,6 +4787,68 @@ test "configuration single-quoted strings stay literal while double-quoted strin
     assert_line_normal("toml", double_quoted, mut first, mut second)
     assert text_is(double_quoted, first.view_of(), "\"a\\\"b\"", .StringLit)
     assert text_is(double_quoted, first.view_of(), "# done", .Comment)
+}
+
+test "configuration quotes inside plain scalars stay plain and keep trailing comments" {
+    let first = []
+    let second = []
+    let plain_cases = [
+        ("title: Don't cache # note", "'"),
+        ("- Don't cache # note", "'"),
+        ("size: 5\" disk # note", "\""),
+        ("msg: don''t stop # note", "''"),
+        ("msg: a\"\"b # note", "\"\""),
+        ("msg: say 'hi # note", "'"),
+        ("msg: foo - 'bar # note", "'"),
+        ("msg: why? 'cause # note", "'"),
+        ("msg: prefix:'s # note", "'"),
+        ("[- 'val] # note", "'"),
+        ("-- 'val # note", "'"),
+        ("left == 'right # note", "'"),
+    ]
+    for (line, quote_text) in plain_cases {
+        assert_line_normal("yaml", line, mut first, mut second)
+        assert text_is(line, first.view_of(), quote_text, .Plain)
+        assert text_is(line, first.view_of(), "# note", .Comment)
+        for sp in first.view_of() {
+            assert !(sp.tone is .StringLit)
+        }
+    }
+}
+
+test "configuration quotes still open at scalar and key starts" {
+    let first = []
+    let second = []
+    let yaml_cases = [
+        ("  'key': val # ok", "'key'"),
+        ("val: 'a # b' # ok", "'a # b'"),
+        ("- 'item' # ok", "'item'"),
+        ("  - - \"nested\" # ok", "\"nested\""),
+        ("? 'explicit' # ok", "'explicit'"),
+        ("{? 'ek': 'ev'} # ok", "'ek'"),
+        ("{\"k\":\"v\"} # ok", "\"v\""),
+        ("{'k':'v'} # ok", "'v'"),
+        ("['a', \"b\"] # ok", "\"b\""),
+        ("{k: 'v'} # ok", "'v'"),
+        ("a: 1\n  'next': 2 # ok", "'next'"),
+    ]
+    for (line, lit) in yaml_cases {
+        assert_line_normal("yaml", line, mut first, mut second)
+        assert text_is(line, first.view_of(), lit, .StringLit)
+        assert text_is(line, first.view_of(), "# ok", .Comment)
+    }
+    let dotted = "a.\"b\" = 'c' # ok"
+    assert_line_normal("toml", dotted, mut first, mut second)
+    assert_text_tones(dotted, first.view_of(), [("\"b\"", .StringLit), ("'c'", .StringLit), ("# ok", .Comment)])
+    let tight = "k=\"v\" # ok"
+    assert_line_normal("toml", tight, mut first, mut second)
+    assert_text_tones(tight, first.view_of(), [("\"v\"", .StringLit), ("# ok", .Comment)])
+    let triple_sq = "s = '''hi''' # ok"
+    assert_line_normal("toml", triple_sq, mut first, mut second)
+    assert_text_tones(triple_sq, first.view_of(), [("''", .StringLit), ("'hi'", .StringLit), ("# ok", .Comment)])
+    let triple_dq = "s = \"\"\"hi\"\"\" # ok"
+    assert_line_normal("toml", triple_dq, mut first, mut second)
+    assert_text_tones(triple_dq, first.view_of(), [("\"\"", .StringLit), ("\"hi\"", .StringLit), ("# ok", .Comment)])
 }
 
 test "configuration property keys ignore colon and equals in values and comparisons" {

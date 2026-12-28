@@ -80,42 +80,125 @@ priv fn c_target_int_ty_ok(m: compiler.BirModule, abi: compiler.AbiMemo, ty: u32
     }
 }
 
-priv fn c_struct_has_layout(m: compiler.BirModule, mut abi: compiler.AbiMemo, def: u32, concrete: bool) -> bool {
-    match compiler.memo_struct_row(abi, def) {
-        Option.None => !concrete
-        Option.Some => !concrete || (def.to_u64() < m.refs.len() && compiler.struct_plan(m, mut abi, def) is Option.Some)
-    }
-}
+@derive(Copy)
+priv enum CStructRepr { CRecord, ExternOutSink }
 
-priv fn c_enum_is_tagged(m: compiler.BirModule, mut abi: compiler.AbiMemo, def: u32, concrete: bool, forbid_option: bool) -> bool {
-    match compiler.memo_enum_row(abi, def) {
-        Option.None => !concrete
-        Option.Some { value: ei } => {
-            let e = m.enums[ei.to_u64()]
-            if e.variants.len() == 0 || !compiler.bir_enum_has_payload(e) || !compiler.enum_tag_fits(e) || (forbid_option && compiler.is_bir_option(e)) { return false }
-            !concrete || (def.to_u64() < m.refs.len() && match compiler.enum_layout(m, mut abi, def) {
-                Option.Some { value: el } => el.encoding is compiler.EnumEncoding.Tagged
-                Option.None => false
-            })
+/// Whether `m.structs[start_row]` has a C-compatible record representation (`@repr(C)`,
+/// `@repr(union)`, or a single-field `@repr(transparent)` chain of at most `FOREIGN_DEPTH` layers
+/// that does not wrap a `Default`/`Tag` struct or a non-`Tag` non-handle enum).
+priv fn c_struct_repr_ok(
+    m: compiler.BirModule, abi: compiler.AbiMemo, start_row: u64, concrete: bool,
+) -> bool {
+    let cur_row = start_row
+    let seen = [0u32; 17] // compiler.FOREIGN_DEPTH + 1
+    for step in 0..(compiler.FOREIGN_DEPTH + 1) {
+        let s = m.structs[cur_row]
+        match s.repr {
+            .C | .Union => return true
+            .TargetInt => return step > 0
+            .Default | .Tag => return false
+            .Transparent => {
+                for j in 0..step {
+                    if seen[j.to_u64()] == s.def { return false }
+                }
+                seen[step.to_u64()] = s.def
+                if step == compiler.FOREIGN_DEPTH { return false }
+                let fty = compiler.bir_transparent_single_field(m, s) ?? return false
+                match m.types[fty.to_u64()] {
+                    .Struct { def } => {
+                        let si = compiler.memo_struct_row(abi, def) ?? return !concrete
+                        cur_row = si.to_u64()
+                    }
+                    .Enum { def } => {
+                        let ei = compiler.memo_enum_row(abi, def) ?? return !concrete
+                        let e = m.enums[ei.to_u64()]
+                        return (e.repr is .Tag && e.group.len() == 0) || c_is_enum_handle(m, e)
+                    }
+                    _ => return true
+                }
+            }
         }
     }
+    false
 }
 
-priv fn c_struct_val_ty_ok(m: compiler.BirModule, mut abi: compiler.AbiMemo, ty: u32, def: u32, concrete: bool) -> bool {
+/// Out-sink `Default`-repr records that `extern` calls (never callbacks or `StructVal`) may pass
+/// as `CParam.StructPtr { writable: true, nullable: false }`: `Bytes`, `StringPool`, and
+/// single-field `buf<T>` list wrappers (`std.Vec<T>`), matching `compiler/check/foreign.blood`.
+priv fn c_extern_sink_struct(
+    m: compiler.BirModule, abi: compiler.AbiMemo, s: compiler.BirStructDef, concrete: bool,
+) -> bool {
+    if s.linear || !(s.repr is .Default) || s.align != 0 { return false }
+    if compiler.is_bytes_struct(m, s) { return true }
+    if s.fields.len() != 1 || s.fields[0].align != 0 { return false }
+    let fty = s.fields[0].ty.to_u64()
+    if fty >= m.types.len() { return false }
+    match m.types[fty] {
+        .Buf => true
+        .Struct { def } => match compiler.memo_struct_row(abi, def) {
+            .None => !concrete
+            .Some(si) => {
+                let inner = m.structs[si.to_u64()]
+                !inner.linear && compiler.is_bytes_struct(m, inner)
+            }
+        }
+        _ => false
+    }
+}
+
+priv fn c_struct_has_layout(
+    m: compiler.BirModule, mut abi: compiler.AbiMemo, def: u32, concrete: bool,
+    repr_mode: CStructRepr,
+) -> bool {
+    let si = compiler.memo_struct_row(abi, def) ?? return !concrete
+    let row = si.to_u64()
+    let repr_ok = c_struct_repr_ok(m, abi, row, concrete)
+        || (repr_mode is .ExternOutSink && c_extern_sink_struct(m, abi, m.structs[row], concrete))
+    if !repr_ok { return false }
+    !concrete || (def.to_u64() < m.refs.len() && compiler.struct_plan(m, mut abi, def) is .Some)
+}
+
+priv fn c_enum_is_tagged(
+    m: compiler.BirModule, mut abi: compiler.AbiMemo, def: u32, concrete: bool, forbid_option: bool,
+) -> bool {
+    let ei = compiler.memo_enum_row(abi, def) ?? return !concrete
+    let e = m.enums[ei.to_u64()]
+    if !(e.repr is .Tag) || e.group.len() != 0 || e.variants.len() == 0
+        || !compiler.bir_enum_has_payload(e) || !compiler.enum_tag_fits(e)
+        || (forbid_option && compiler.is_bir_option(e))
+    {
+        return false
+    }
+    !concrete || (def.to_u64() < m.refs.len() && match compiler.enum_layout(m, mut abi, def) {
+        Option.Some { value: el } => el.encoding is compiler.EnumEncoding.Tagged
+        Option.None => false
+    })
+}
+
+priv fn c_struct_val_ty_ok(
+    m: compiler.BirModule, mut abi: compiler.AbiMemo, ty: u32, def: u32, concrete: bool,
+) -> bool {
     if ty.to_u64() >= m.types.len() { return false }
     let ok = match m.types[ty.to_u64()] {
-        compiler.BirTypeNode.Struct { def: actual } => actual == def && c_struct_has_layout(m, mut abi, def, concrete)
-        compiler.BirTypeNode.Enum { def: actual } => actual == def && c_enum_is_tagged(m, mut abi, def, concrete, false)
+        compiler.BirTypeNode.Struct { def: actual } =>
+            actual == def && c_struct_has_layout(m, mut abi, def, concrete, .CRecord)
+        compiler.BirTypeNode.Enum { def: actual } =>
+            actual == def && c_enum_is_tagged(m, mut abi, def, concrete, false)
         _ => false
     }
     ok && !vb_ty_reaches_non_empty_vec(m, mut abi, ty)
 }
 
-priv fn c_struct_ptr_ty_ok(m: compiler.BirModule, mut abi: compiler.AbiMemo, ty: u32, concrete: bool) -> bool {
+priv fn c_struct_ptr_ty_ok(
+    m: compiler.BirModule, mut abi: compiler.AbiMemo, ty: u32, concrete: bool,
+    repr_mode: CStructRepr,
+) -> bool {
     if ty.to_u64() >= m.types.len() { return false }
     let ok = match m.types[ty.to_u64()] {
-        compiler.BirTypeNode.Struct { def } => c_struct_has_layout(m, mut abi, def, concrete)
-        compiler.BirTypeNode.Enum { def } => c_enum_is_tagged(m, mut abi, def, concrete, true)
+        compiler.BirTypeNode.Struct { def } =>
+            c_struct_has_layout(m, mut abi, def, concrete, repr_mode)
+        compiler.BirTypeNode.Enum { def } =>
+            c_enum_is_tagged(m, mut abi, def, concrete, true)
         _ => false
     }
     ok && !vb_ty_reaches_non_empty_vec(m, mut abi, ty)
@@ -250,7 +333,10 @@ priv fn c_param_place_ty_ok(m: compiler.BirModule, mut abi: compiler.AbiMemo, cp
         compiler.CParam.StructVal { def } => c_struct_val_ty_ok(m, mut abi, ty, def, concrete)
         compiler.CParam.ScalarPtr { scalar, .. } => c_scalar_ty_ok(m, mut abi, ty, scalar, compiler.is_float(scalar), concrete)
         compiler.CParam.Handle { .. } | compiler.CParam.HandlePtr { .. } => c_handle_ty_ok(m, abi, ty, concrete)
-        compiler.CParam.StructPtr { .. } => c_struct_ptr_ty_ok(m, mut abi, ty, concrete)
+        compiler.CParam.StructPtr { writable, nullable } => {
+            let mode: CStructRepr = if writable && !nullable { .ExternOutSink } else { .CRecord }
+            c_struct_ptr_ty_ok(m, mut abi, ty, concrete, mode)
+        }
         compiler.CParam.Slice { writable } | compiler.CParam.SlicePtr { writable, .. } => c_slice_ty_ok(m, abi, ty, writable, concrete)
         compiler.CParam.CStr => node_is_str(m, m.types[ty.to_u64()])
         compiler.CParam.IoVecs => c_iovecs_ty_ok(m, ty)
@@ -432,10 +518,16 @@ priv fn c_cb_param_ok(m: compiler.BirModule, mut abi: compiler.AbiMemo, cp: comp
             req_rule(if writable { formal.convention is compiler.ParamConvention.Inout } else { formal.convention is compiler.ParamConvention.Read }, compiler.VerifyRule.ParamKind)?
             if nullable {
                 if c_req_option_inner(m, mut abi, ty, concrete)? is Option.Some { value: inner } {
-                    req_rule(c_struct_ptr_ty_ok(m, mut abi, inner, concrete), compiler.VerifyRule.ParamType)?
+                    req_rule(
+                        c_struct_ptr_ty_ok(m, mut abi, inner, concrete, .CRecord),
+                        compiler.VerifyRule.ParamType,
+                    )?
                 }
             } else {
-                req_rule(c_struct_ptr_ty_ok(m, mut abi, ty, concrete), compiler.VerifyRule.ParamType)?
+                req_rule(
+                    c_struct_ptr_ty_ok(m, mut abi, ty, concrete, .CRecord),
+                    compiler.VerifyRule.ParamType,
+                )?
             }
         }
         compiler.CParam.Slice { writable } => {

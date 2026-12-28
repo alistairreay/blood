@@ -5336,7 +5336,16 @@ test "CCall ABI enforces argument and destination compatibility across CParam an
     let opt_u64_ty = vt_ccall_add_opt(mut m, "vt.opt_u64", VT_U64)
     let opt_u32_ty = vt_ccall_add_opt(mut m, "vt.opt_u32", VT_U32)
     let opt_str_ty = vt_ccall_add_opt(mut m, "vt.opt_str", VT_STR)
-    let opt_rec_ty = vt_ccall_add_opt(mut m, "vt.opt_rec", VT_REC2)
+    let (c_stamp_def, c_stamp_ty) = vt_ccall_add_struct(
+        mut m, "vt.c_stamp", [compiler.BirField { name: "ns", ty: VT_I64 }],
+        .C { nopad: false }, false,
+    )
+    let (c_rec_def, c_rec_ty) = vt_ccall_add_struct(
+        mut m, "vt.c_rec",
+        [compiler.BirField { name: "a", ty: VT_U64 }, compiler.BirField { name: "b", ty: VT_U64 }],
+        .C { nopad: false }, false,
+    )
+    let opt_rec_ty = vt_ccall_add_opt(mut m, "vt.opt_rec", c_rec_ty)
     let opt_bytes_ty = vt_ccall_add_opt(mut m, "vt.opt_bytes", VT_BYTES)
 
     // 1. Place arguments against every CParam variant.
@@ -5353,9 +5362,9 @@ test "CCall ABI enforces argument and destination compatibility across CParam an
     assert vt_ccall_place(m, .TargetInt { kind: .Long, signed: true }, VT_I64) is .None
     assert vt_ccall_place(m, .TargetIntPtr { kind: .Long, signed: true }, clong_ty) is .None
     assert vt_ccall_place(m, .TargetIntPtr { kind: .Size, signed: false }, VT_U64) is .None
-    assert vt_ccall_place(m, .StructVal { def: 41 }, VT_REC2) is .None
+    assert vt_ccall_place(m, .StructVal { def: c_rec_def }, c_rec_ty) is .None
     assert vt_ccall_place(m, .StructVal { def: tagged_def }, tagged_ty) is .None
-    assert vt_ccall_place(m, .StructPtr { writable: false, nullable: false }, VT_REC2) is .None
+    assert vt_ccall_place(m, .StructPtr { writable: false, nullable: false }, c_rec_ty) is .None
     assert vt_ccall_place(m, .StructPtr { writable: true, nullable: false }, tagged_ty) is .None
     assert vt_ccall_place(m, .StructPtr { writable: false, nullable: true }, opt_rec_ty) is .None
     assert vt_ccall_place(m, .ScalarPtr { scalar: .I32, nullable: false }, VT_I32) is .None
@@ -5400,7 +5409,7 @@ test "CCall ABI enforces argument and destination compatibility across CParam an
     assert vt_ccall_place(m, .TargetInt { kind: .Long, signed: true }, VT_STAMP) is .Some(.ParamType)
     assert vt_ccall_place(m, .TargetInt { kind: .Long, signed: true }, h_i32_ty) is .Some(.ParamType)
     assert vt_ccall_place(m, .TargetIntPtr { kind: .Long, signed: true }, VT_I32) is .Some(.ParamType)
-    assert vt_ccall_place(m, .StructVal { def: 41 }, VT_STAMP) is .Some(.ParamType)
+    assert vt_ccall_place(m, .StructVal { def: c_rec_def }, c_stamp_ty) is .Some(.ParamType)
     assert vt_ccall_place(m, .StructVal { def: 41 }, VT_U64) is .Some(.ParamType)
     assert vt_ccall_place(m, .StructVal { def: enum_i32_def }, enum_i32_ty) is .Some(.ParamType)
     assert vt_ccall_place(m, .StructPtr { writable: false, nullable: false }, VT_U64) is .Some(.ParamType)
@@ -5430,7 +5439,8 @@ test "CCall ABI enforces argument and destination compatibility across CParam an
     assert vt_ccall_place(m, .Argv, VT_STR) is .Some(.ParamType)
     assert vt_ccall_place(m, .Argv, VT_REC2) is .Some(.ParamType)
     let view_argv_ty = m.types.len().to_u32(); m.types.push(compiler.BirTypeNode.View { elem: argv_list_ty })
-    let view_rec_ty = m.types.len().to_u32(); m.types.push(compiler.BirTypeNode.View { elem: VT_REC2 })
+    let view_rec_ty = m.types.len().to_u32()
+    m.types.push(compiler.BirTypeNode.View { elem: c_rec_ty })
     assert vt_ccall_place(m, .Argv, view_argv_ty) is .Some(.ParamType)
     assert vt_ccall_place(m, .StructPtr { writable: false, nullable: false }, view_rec_ty) is .Some(.ParamType)
 
@@ -5439,7 +5449,10 @@ test "CCall ABI enforces argument and destination compatibility across CParam an
     assert vt_ccall_val(m, .Int(.U8), VT_BOOL, vt_false(0)) is .None
     assert vt_ccall_val(m, .Float(.F64), f64_ty, vt_zero(0, .F64)) is .None
     assert vt_ccall_val(m, .TargetInt { kind: .Size, signed: false }, VT_U64, vt_zero(0, .U64)) is .None
-    assert vt_ccall_val(m, .StructVal { def: 40 }, VT_STAMP, compiler.BirOp.MakeStruct { dst: 0, struct_hash: 40, fields: [] }) is .None
+    assert vt_ccall_val(
+        m, .StructVal { def: c_stamp_def }, c_stamp_ty,
+        compiler.BirOp.MakeStruct { dst: 0, struct_hash: c_stamp_def, fields: [] },
+    ) is .None
     assert vt_ccall_val(m, .Int(.I32), VT_U64, vt_zero(0, .U64)) is .Some(.ParamType)
     assert vt_ccall_val(m, .Float(.F64), VT_BOOL, vt_false(0)) is .Some(.ParamType)
     assert vt_ccall_val(m, .TargetInt { kind: .Long, signed: true }, VT_I32, vt_zero(0, .I32)) is .Some(.ParamType)
@@ -5467,7 +5480,7 @@ test "CCall ABI enforces argument and destination compatibility across CParam an
     assert vt_ccall_ret(m, .Float(.F64), f64_ty) is .None
     assert vt_ccall_ret(m, .TargetInt { kind: .Long, signed: true }, clong_ty) is .None
     assert vt_ccall_ret(m, .TargetInt { kind: .Long, signed: true }, VT_I64) is .None
-    assert vt_ccall_ret(m, .StructVal { def: 41 }, VT_REC2) is .None
+    assert vt_ccall_ret(m, .StructVal { def: c_rec_def }, c_rec_ty) is .None
     assert vt_ccall_ret(m, .Handle { nullable: false }, h_struct_ty) is .None
     assert vt_ccall_ret(m, .Handle { nullable: false }, h_enum_ty) is .None
     assert vt_ccall_ret(m, .Handle { nullable: true }, opt_h_ty) is .None
@@ -5481,7 +5494,7 @@ test "CCall ABI enforces argument and destination compatibility across CParam an
     assert vt_ccall_ret(m, .Float(.F32), VT_BOOL) is .Some(.ReturnType)
     assert vt_ccall_ret(m, .TargetInt { kind: .Long, signed: true }, VT_I32) is .Some(.ReturnType)
     assert vt_ccall_ret(m, .TargetInt { kind: .Long, signed: true }, csize_ty) is .Some(.ReturnType)
-    assert vt_ccall_ret(m, .StructVal { def: 41 }, VT_STAMP) is .Some(.ReturnType)
+    assert vt_ccall_ret(m, .StructVal { def: c_rec_def }, c_stamp_ty) is .Some(.ReturnType)
     assert vt_ccall_ret(m, .StructVal { def: 41 }, VT_U64) is .Some(.ReturnType)
     assert vt_ccall_ret(m, .Handle { nullable: false }, VT_U64) is .Some(.ReturnType)
     assert vt_ccall_ret(m, .Handle { nullable: false }, VT_BYTES) is .Some(.ReturnType)
@@ -5779,7 +5792,12 @@ test "CCall ABI enforces R2 soundness invariants" {
     let opt_str_ty = vt_ccall_add_opt(mut m, "vt.r2.opt_str", VT_STR)
     let opt_bool_ty = vt_ccall_add_opt(mut m, "vt.r2.opt_bool", VT_BOOL)
     let opt_bytes_ty = vt_ccall_add_opt(mut m, "vt.r2.opt_bytes", VT_BYTES)
-    let opt_rec_ty = vt_ccall_add_opt(mut m, "vt.r2.opt_rec", VT_REC2)
+    let (c_rec_def, c_rec_ty) = vt_ccall_add_struct(
+        mut m, "vt.r2.c_rec",
+        [compiler.BirField { name: "a", ty: VT_U64 }, compiler.BirField { name: "b", ty: VT_U64 }],
+        .C { nopad: false }, false,
+    )
+    let opt_rec_ty = vt_ccall_add_opt(mut m, "vt.r2.opt_rec", c_rec_ty)
     let opt_opt_rec_ty = vt_ccall_add_opt(mut m, "vt.r2.opt_opt_rec", opt_rec_ty)
     let (_, h_ty) = vt_ccall_add_struct(mut m, "vt.r2.h", [compiler.BirField { name: "addr", ty: VT_U64, private: true }], .Transparent, false)
     let opt_h_ty = vt_ccall_add_opt(mut m, "vt.r2.opt_h", h_ty)
@@ -5813,7 +5831,7 @@ test "CCall ABI enforces R2 soundness invariants" {
         (compiler.CParam.ScalarPtr { scalar: .I32, nullable: false }, VT_I32),
         (compiler.CParam.TargetIntPtr { kind: .Long, signed: true }, clong_ty),
         (compiler.CParam.HandlePtr { nullable: false }, h_ty),
-        (compiler.CParam.StructPtr { writable: true, nullable: false }, VT_REC2),
+        (compiler.CParam.StructPtr { writable: true, nullable: false }, c_rec_ty),
         (compiler.CParam.Slice { writable: true }, VT_BYTES),
         (compiler.CParam.SlicePtr { writable: true, nullable: false }, VT_BYTES),
         (compiler.CParam.SlicePtr { writable: true, nullable: true }, opt_bytes_ty),
@@ -6026,7 +6044,7 @@ test "CCall ABI enforces R2 soundness invariants" {
         (compiler.CParam.Int(.U16), VT_U16),
         (compiler.CParam.Float(.F32), f32_ty),
         (compiler.CParam.Slice { writable: false }, VT_BYTES),
-        (compiler.CParam.StructVal { def: 40 }, VT_STAMP),
+        (compiler.CParam.StructVal { def: c_rec_def }, c_rec_ty),
     ] {
         let (vp, sty): (compiler.CParam, u32) = bad_vp
         let vsig = compiler.CSignature { symbol: "c_var", kind: .Plain, params: [.Int(.I32), vp], ret: .Void, errno: false, variadic_from: .Some(1), callbacks: [] }
@@ -6163,6 +6181,10 @@ test "CCall variadic tail admits HandlePtr, Argv, and TargetIntPtr and matches f
     }
 
     // 3. Unpromoted or non-single-word variants stay rejected even with matching place types and conventions.
+    let (var_rec_def, var_rec_ty) = vt_ccall_add_struct(
+        mut m, "vt.var.c_rec", [compiler.BirField { name: "ns", ty: VT_I64 }],
+        .C { nopad: false }, false,
+    )
     for unpromoted in [
         (compiler.CParam.Int(.I8), i8_ty, compiler.ParamConvention.Read),
         (compiler.CParam.Int(.U8), VT_U8, compiler.ParamConvention.Read),
@@ -6172,7 +6194,7 @@ test "CCall variadic tail admits HandlePtr, Argv, and TargetIntPtr and matches f
         (compiler.CParam.Float(.F32), f32_ty, compiler.ParamConvention.Read),
         (compiler.CParam.Slice { writable: false }, VT_BYTES, compiler.ParamConvention.Read),
         (compiler.CParam.Slice { writable: true }, VT_BYTES, compiler.ParamConvention.Inout),
-        (compiler.CParam.StructVal { def: 40 }, VT_STAMP, compiler.ParamConvention.Read),
+        (compiler.CParam.StructVal { def: var_rec_def }, var_rec_ty, compiler.ParamConvention.Read),
         (compiler.CParam.IoVecs, iov_ty, compiler.ParamConvention.Read),
     ] {
         let (vp, sty, conv): (compiler.CParam, u32, compiler.ParamConvention) = unpromoted
@@ -6371,7 +6393,12 @@ priv fn vt_ccall_ok_res_variants(ok_ty: u32, err_ty: u32) -> Vec<compiler.BirVar
 
 test "CCall ABI enforces R3 soundness invariants" {
     let m = vt_operand_module()
-    let opt_rec_ty = vt_ccall_add_opt(mut m, "vt.r3.opt_rec", VT_REC2)
+    let (_, c_rec_ty) = vt_ccall_add_struct(
+        mut m, "vt.r3.c_rec",
+        [compiler.BirField { name: "a", ty: VT_U64 }, compiler.BirField { name: "b", ty: VT_U64 }],
+        .C { nopad: false }, false,
+    )
+    let opt_rec_ty = vt_ccall_add_opt(mut m, "vt.r3.opt_rec", c_rec_ty)
     let (_, h_ty) = vt_ccall_add_struct(mut m, "vt.r3.h", [compiler.BirField { name: "addr", ty: VT_U64, private: true }], .Transparent, false)
     let (_, h_wrap_ty) = vt_ccall_add_struct(mut m, "vt.r3.hw", [compiler.BirField { name: "h", ty: h_ty }], .Transparent, false)
     let (_, c_with_h_ty) = vt_ccall_add_struct(mut m, "vt.r3.ch", [compiler.BirField { name: "h", ty: h_ty }], .C { nopad: false }, false)
@@ -6426,14 +6453,18 @@ test "CCall ABI enforces R3 soundness invariants" {
 
     // 2. Read-only callback StructPtr/Slice reject Inout and Move formals; writable require Inout; Handle/StructVal reject Inout.
     for conv in [compiler.ParamConvention.Inout, compiler.ParamConvention.Move] {
-        let f_sp = vt_ccall_add_fn(mut m, "vt.r3.cb_sp", [compiler.BirParam { slot: 0, name: "p", ty: VT_REC2, convention: conv }], VT_UNIT, Option<compiler.BirEnumDef>.None)
+        let f_sp = vt_ccall_add_fn(mut m, "vt.r3.cb_sp", [
+            compiler.BirParam { slot: 0, name: "p", ty: c_rec_ty, convention: conv },
+        ], VT_UNIT, Option<compiler.BirEnumDef>.None)
         let f_spn = vt_ccall_add_fn(mut m, "vt.r3.cb_spn", [compiler.BirParam { slot: 0, name: "p", ty: opt_rec_ty, convention: conv }], VT_UNIT, .None)
         let f_sl = vt_ccall_add_fn(mut m, "vt.r3.cb_sl", [compiler.BirParam { slot: 0, name: "s", ty: VT_BYTES, convention: conv }], VT_UNIT, .None)
         assert vt_ops_rule(m, [], [VT_UNIT], [compiler.BirOp.CCall { dst: 0, errno: .None, sig: compiler.CSignature { symbol: "c", kind: .Plain, params: [.Callback(0)], ret: .Void, errno: false, variadic_from: .None, callbacks: [compiler.CCallback { params: [.StructPtr { writable: false, nullable: false }], ret: .Void, target: .Some(f_sp), captures: 0 }] }, args: [] }]) is .Some(.ParamKind)
         assert vt_ops_rule(m, [], [VT_UNIT], [compiler.BirOp.CCall { dst: 0, errno: .None, sig: compiler.CSignature { symbol: "c", kind: .Plain, params: [.Callback(0)], ret: .Void, errno: false, variadic_from: .None, callbacks: [compiler.CCallback { params: [.StructPtr { writable: false, nullable: true }], ret: .Void, target: .Some(f_spn), captures: 0 }] }, args: [] }]) is .Some(.ParamKind)
         assert vt_ops_rule(m, [], [VT_UNIT], [compiler.BirOp.CCall { dst: 0, errno: .None, sig: compiler.CSignature { symbol: "c", kind: .Plain, params: [.Callback(0)], ret: .Void, errno: false, variadic_from: .None, callbacks: [compiler.CCallback { params: [.Slice { writable: false }], ret: .Void, target: .Some(f_sl), captures: 0 }] }, args: [] }]) is .Some(.ParamKind)
     }
-    let f_sp_ro = vt_ccall_add_fn(mut m, "vt.r3.cb_spro", [compiler.BirParam { slot: 0, name: "p", ty: VT_REC2, convention: .Read }], VT_UNIT, .None)
+    let f_sp_ro = vt_ccall_add_fn(mut m, "vt.r3.cb_spro", [
+        compiler.BirParam { slot: 0, name: "p", ty: c_rec_ty, convention: .Read },
+    ], VT_UNIT, .None)
     let f_sl_ro = vt_ccall_add_fn(mut m, "vt.r3.cb_slro", [compiler.BirParam { slot: 0, name: "s", ty: VT_BYTES, convention: .Read }], VT_UNIT, .None)
     let f_h_io = vt_ccall_add_fn(mut m, "vt.r3.cb_hio", [compiler.BirParam { slot: 0, name: "h", ty: h_ty, convention: .Inout }], VT_UNIT, .None)
     assert vt_ops_rule(m, [], [VT_UNIT], [compiler.BirOp.CCall { dst: 0, errno: .None, sig: compiler.CSignature { symbol: "c", kind: .Plain, params: [.Callback(0)], ret: .Void, errno: false, variadic_from: .None, callbacks: [compiler.CCallback { params: [.StructPtr { writable: false, nullable: false }], ret: .Void, target: .Some(f_sp_ro), captures: 0 }] }, args: [] }]) is .None
@@ -6554,8 +6585,15 @@ test "CCall ABI enforces R4 soundness invariants" {
     let m = vt_operand_module()
     let cb0 = vt_ccall_add_fn(mut m, "vt.r4.cb0", [], VT_UNIT, .None)
     let cb1 = vt_ccall_add_fn(mut m, "vt.r4.cb1", [], VT_UNIT, .None)
-    let mut_rec_ty = m.types.len().to_u32(); m.types.push(compiler.BirTypeNode.Mut { elem: VT_REC2 })
-    let view_rec_ty = m.types.len().to_u32(); m.types.push(compiler.BirTypeNode.View { elem: VT_REC2 })
+    let (_, c_rec_ty) = vt_ccall_add_struct(
+        mut m, "vt.r4.c_rec",
+        [compiler.BirField { name: "a", ty: VT_U64 }, compiler.BirField { name: "b", ty: VT_U64 }],
+        .C { nopad: false }, false,
+    )
+    let mut_rec_ty = m.types.len().to_u32()
+    m.types.push(compiler.BirTypeNode.Mut { elem: c_rec_ty })
+    let view_rec_ty = m.types.len().to_u32()
+    m.types.push(compiler.BirTypeNode.View { elem: c_rec_ty })
     let (_, rec_sl_ty) = vt_ccall_add_struct(mut m, "vt.r4.rsl", [compiler.BirField { name: "s", ty: VT_BYTES }], .Default, false)
     let (_, enum_sl_ty) = vt_ccall_add_enum(mut m, "vt.r4.esl", [
         compiler.BirVariantDef { name: "A", fields: [compiler.BirField { name: "s", ty: VT_BYTES }], field_ranges: [Option.None] },
@@ -6703,7 +6741,9 @@ test "CCall ABI enforces R4 soundness invariants" {
     let f_mrec_rw = vt_ccall_add_fn(mut m, "vt.r4.mrw", [compiler.BirParam { slot: 0, name: "p", ty: mut_rec_ty, convention: .Inout }], VT_UNIT, .None)
     let f_mrec_ro = vt_ccall_add_fn(mut m, "vt.r4.mro", [compiler.BirParam { slot: 0, name: "p", ty: mut_rec_ty, convention: .Read }], VT_UNIT, .None)
     let f_vrec_ro = vt_ccall_add_fn(mut m, "vt.r4.vro", [compiler.BirParam { slot: 0, name: "p", ty: view_rec_ty, convention: .Read }], VT_UNIT, .None)
-    let f_rec_rw = vt_ccall_add_fn(mut m, "vt.r4.rrw", [compiler.BirParam { slot: 0, name: "p", ty: VT_REC2, convention: .Inout }], VT_UNIT, .None)
+    let f_rec_rw = vt_ccall_add_fn(mut m, "vt.r4.rrw", [
+        compiler.BirParam { slot: 0, name: "p", ty: c_rec_ty, convention: .Inout },
+    ], VT_UNIT, .None)
     assert vt_ops_rule(m, [], [VT_UNIT], [compiler.BirOp.CCall { dst: 0, errno: .None, sig: compiler.CSignature { symbol: "c", kind: .Plain, params: [.Callback(0)], ret: .Void, errno: false, variadic_from: .None, callbacks: [compiler.CCallback { params: [.StructPtr { writable: true, nullable: false }], ret: .Void, target: .Some(f_mrec_rw), captures: 0 }] }, args: [] }]) is .Some(.ParamType)
     assert vt_ops_rule(m, [], [VT_UNIT], [compiler.BirOp.CCall { dst: 0, errno: .None, sig: compiler.CSignature { symbol: "c", kind: .Plain, params: [.Callback(0)], ret: .Void, errno: false, variadic_from: .None, callbacks: [compiler.CCallback { params: [.StructPtr { writable: false, nullable: false }], ret: .Void, target: .Some(f_mrec_ro), captures: 0 }] }, args: [] }]) is .Some(.ParamType)
     assert vt_ops_rule(m, [], [VT_UNIT], [compiler.BirOp.CCall { dst: 0, errno: .None, sig: compiler.CSignature { symbol: "c", kind: .Plain, params: [.Callback(0)], ret: .Void, errno: false, variadic_from: .None, callbacks: [compiler.CCallback { params: [.StructPtr { writable: false, nullable: false }], ret: .Void, target: .Some(f_vrec_ro), captures: 0 }] }, args: [] }]) is .Some(.ParamType)
@@ -6735,7 +6775,9 @@ test "CCall ABI enforces R5 soundness invariants" {
     let m = vt_operand_module()
     let cb_u = vt_ccall_add_fn(mut m, "vt.r5.cbu", [], VT_UNIT, .None)
     let (h_def, h_ty) = vt_ccall_add_struct(mut m, "vt.r5.h", [compiler.BirField { name: "addr", ty: VT_U64, private: true }], .Transparent, false)
-    let (empty_def, empty_ty) = vt_ccall_add_struct(mut m, "vt.r5.empty", [], .Default, false)
+    let (empty_def, empty_ty) = vt_ccall_add_struct(
+        mut m, "vt.r5.empty", [], .C { nopad: false }, false,
+    )
     let (rec8_def, rec8_ty) = vt_ccall_add_struct(mut m, "vt.r5.rec8", [compiler.BirField { name: "x", ty: VT_U64 }], .C { nopad: false }, false)
     let (rec24_def, rec24_ty) = vt_ccall_add_struct(mut m, "vt.r5.rec24", [
         compiler.BirField { name: "a", ty: VT_U64 },
@@ -6776,7 +6818,14 @@ test "CCall ABI enforces R5 soundness invariants" {
     assert vt_ops_rule(m, [], [res_emp_str_ty], [compiler.BirOp.CCall { dst: 0, errno: .None, sig: compiler.CSignature { symbol: "c", kind: .Plain, params: [.Callback(0)], ret: .StructVal { def: empty_def }, errno: false, variadic_from: .None, callbacks: [cb_fs.clone()] }, args: [] }]) is .None
     assert vt_ops_rule(m, [], [res_u_str_ty], [compiler.BirOp.CCall { dst: 0, errno: .None, sig: compiler.CSignature { symbol: "c", kind: .Plain, params: [.Callback(0)], ret: .Void, errno: false, variadic_from: .None, callbacks: [cb_fs.clone()] }, args: [] }]) is .None
     assert vt_ops_rule(m, [], [res_r24_str_ty], [compiler.BirOp.CCall { dst: 0, errno: .None, sig: compiler.CSignature { symbol: "c", kind: .Plain, params: [.Callback(0)], ret: .StructVal { def: rec24_def }, errno: false, variadic_from: .None, callbacks: [cb_fs] }, args: [] }]) is .None
-    assert vt_ops_rule(m, [], [res_rstr_i_ty], [compiler.BirOp.CCall { dst: 0, errno: .None, sig: compiler.CSignature { symbol: "c", kind: .Plain, params: [.Callback(0)], ret: .StructVal { def: rec_str_def }, errno: false, variadic_from: .None, callbacks: [cb_fi] }, args: [] }]) is .None
+    // wrapper_niche only applies to Default-repr structs, which CRet.StructVal rejects.
+    let rstr_sig = compiler.CSignature {
+        symbol: "c", kind: .Plain, params: [.Callback(0)], ret: .StructVal { def: rec_str_def },
+        errno: false, variadic_from: .None, callbacks: [cb_fi],
+    }
+    assert vt_ops_rule(m, [], [res_rstr_i_ty], [compiler.BirOp.CCall {
+        dst: 0, errno: .None, sig: rstr_sig, args: [],
+    }]) is .Some(.ReturnType)
 
     // 2. Incompatible callback reuse targeting the same function/symbol is rejected within a CCall, across CCalls, across VerifiedModule units, and across check_direct_unit leaves.
     let cb_i = vt_ccall_add_fn(mut m, "vt.r5.cbi", [compiler.BirParam { slot: 0, name: "a", ty: VT_I32, convention: .Read }], VT_UNIT, .None)
@@ -12317,4 +12366,244 @@ test "verify_op_types checks TypeSize FieldOffset struct target, missing row, tu
     assert vt_ops_rule(m, [], [VT_U64], [.TypeSize { dst: 0, ty: 13, query: .FieldOffset { field: 0 } }]) is .Some(.FieldRange)
     assert vt_ops_rule(m, [], [VT_U64], [.TypeSize { dst: 0, ty: missing_ty, query: .FieldOffset { field: 0 } }]) is .Some(.FieldRange)
     assert vt_ops_rule(m, [], [VT_U64], [.TypeSize { dst: 0, ty: missing_ty, query: .FieldOffset { field: std.u32.MAX } }]) is .Some(.FieldRange)
+}
+
+priv fn vt_ccall_cb_rule(
+    m: compiler.BirModule, cb: compiler.CCallback,
+) -> Option<compiler.VerifyRule> {
+    let sig = compiler.CSignature {
+        symbol: "c_cb", kind: .Plain, params: [.Callback(0)], ret: .Void,
+        errno: false, variadic_from: .None, callbacks: [cb.clone()],
+    }
+    vt_ops_rule(m, [], [VT_UNIT], [compiler.BirOp.CCall {
+        dst: 0, errno: .None, sig, args: [],
+    }])
+}
+
+priv fn vt_ccall_fd(name: str, ty: u32) -> compiler.BirField {
+    compiler.BirField { name: name.clone(), ty }
+}
+
+priv fn vt_ccall_abs_place(
+    m: compiler.BirModule, cp: compiler.CParam, slot_ty: u32,
+) -> Option<compiler.VerifyRule> fails { BirFault } {
+    let conv: compiler.ParamConvention = if c_param_writable(cp) { .Inout } else { .Read }
+    let sig = compiler.CSignature {
+        symbol: "c_abs", kind: .Plain, params: [cp], ret: .Void,
+        errno: false, variadic_from: .None, callbacks: [],
+    }
+    let fn_ = vt_fn([vt_slot(0, slot_ty)], [VT_UNIT], [vt_trap_blk([
+        vt_inst(.CCall {
+            dst: 0, errno: .None, sig,
+            args: [.ByPlace { place: vt_place_of(0), convention: conv }],
+        }),
+    ])])
+    let om = own_memo(m)
+    try {
+        let _ = build_bir_cfg_structural(m, fn_, mut om, false, false)?
+        .None
+    } catch {
+        BirFault { kind: .Structural { rule }, .. } => .Some(rule)
+        e => fail e
+    }
+}
+
+test "CCall ABI requires C-compatible repr for StructVal and StructPtr" {
+    let m = vt_operand_module()
+    let buf_u8_ty = m.types.len().to_u32()
+    m.types.push(.Buf { elem: VT_U8 })
+    let f: fn(str, u32) -> compiler.BirField = vt_ccall_fd
+    let (pad_d, pad_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.pad", [f("a", VT_U8), f("b", VT_U32)], .Default, false,
+    )
+    let (sub_d, sub_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.sub", [f("a", VT_U8), f("b", VT_U16)], .Default, false,
+    )
+    let (r12_d, r12_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.r12", [f("a", VT_U64), f("b", VT_U32)], .Default, false,
+    )
+    let (ti_d, ti_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.ti", [f("bits", VT_I64)], .TargetInt { kind: .Long, signed: true }, false,
+    )
+    let (tr_def_d, tr_def_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.tr_def", [f("inner", pad_t)], .Transparent, false,
+    )
+    let (tr_two_d, tr_two_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.tr_two", [f("a", VT_UNIT), f("b", VT_U64)], .Transparent, false,
+    )
+    let (def_e_d, def_e_t) = vt_ccall_add_enum(mut m, "vt.repr.def_e", [
+        compiler.BirVariantDef { name: "A", fields: [f("v", VT_U16)], field_ranges: [.None] },
+        compiler.BirVariantDef { name: "B", fields: [], field_ranges: [] },
+    ], .Default)
+    let (tr_de_d, tr_de_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.tr_de", [f("inner", def_e_t)], .Transparent, false,
+    )
+    let (rec_e_d, rec_e_t) = vt_ccall_add_enum(mut m, "vt.repr.rec_e", [
+        compiler.BirVariantDef { name: "A", fields: [f("v", VT_U32)], field_ranges: [.None] },
+    ], .Tag { tag: .U8 })
+    m.enums[m.enums.len() - 1].group = [rec_e_d]
+    let (tr_re_d, tr_re_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.tr_re", [f("inner", rec_e_t)], .Transparent, false,
+    )
+
+    // Positive C-compatible records.
+    let (c_d, c_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.c", [f("a", VT_U8), f("b", VT_U32)], .C { nopad: false }, false,
+    )
+    let (np_d, np_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.np", [f("a", VT_U32), f("b", VT_U32)], .C { nopad: true }, false,
+    )
+    let (un_d, un_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.un", [f("a", VT_U32), f("b", VT_U64)], .Union, false,
+    )
+    let (tr_s_d, tr_s_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.tr_s", [f("v", VT_U32)], .Transparent, false,
+    )
+    let (tr_c_d, tr_c_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.tr_c", [f("v", c_t)], .Transparent, false,
+    )
+    let (tr_ti_d, tr_ti_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.tr_ti", [f("v", ti_t)], .Transparent, false,
+    )
+    let (tag_e_d, tag_e_t) = vt_ccall_add_enum(mut m, "vt.repr.tag_e", [
+        compiler.BirVariantDef { name: "A", fields: [f("v", VT_U16)], field_ranges: [.None] },
+        compiler.BirVariantDef { name: "B", fields: [], field_ranges: [] },
+    ], .Tag { tag: .U8 })
+    let (_, he_t) = vt_ccall_add_enum(mut m, "vt.repr.he", [
+        compiler.BirVariantDef { name: "Raw", fields: [f("addr", VT_U64)], field_ranges: [.None] },
+    ], .Default)
+    let (tr_he_d, tr_he_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.tr_he", [f("h", he_t)], .Transparent, false,
+    )
+
+    let bad_pairs = [
+        (pad_d, pad_t), (sub_d, sub_t), (r12_d, r12_t), (41u32, VT_REC2),
+        (ti_d, ti_t), (tr_def_d, tr_def_t), (tr_two_d, tr_two_t),
+        (def_e_d, def_e_t), (tr_de_d, tr_de_t), (rec_e_d, rec_e_t), (tr_re_d, tr_re_t),
+    ]
+    for (d, t) in bad_pairs {
+        assert vt_ccall_place(m, .StructVal { def: d }, t) is .Some(.ParamType)
+        assert vt_ccall_ret(m, .StructVal { def: d }, t) is .Some(.ReturnType)
+        assert vt_ccall_place(m, .StructPtr { writable: false, nullable: false }, t)
+            is .Some(.ParamType)
+        assert vt_ccall_place(m, .StructPtr { writable: true, nullable: false }, t)
+            is .Some(.ParamType)
+        let opt_t = vt_ccall_add_opt(mut m, "vt.repr.bo$d", t)
+        assert vt_ccall_place(m, .StructPtr { writable: false, nullable: true }, opt_t)
+            is .Some(.ParamType)
+        for conv in [compiler.ParamConvention.Read, .Move] {
+            let fp = vt_ccall_add_fn(mut m, "vt.repr.bp$d", [
+                compiler.BirParam { slot: 0, name: "x", ty: t, convention: conv },
+            ], VT_UNIT, .None)
+            let cb = compiler.CCallback {
+                params: [.StructVal { def: d }], ret: .Void, target: .Some(fp), captures: 0,
+            }
+            assert vt_ccall_cb_rule(m, cb) is .Some(.ParamType)
+        }
+        let fr = vt_ccall_add_fn(mut m, "vt.repr.br$d", [], t, .None)
+        let cbr = compiler.CCallback {
+            params: [], ret: .StructVal { def: d }, target: .Some(fr), captures: 0,
+        }
+        assert vt_ccall_cb_rule(m, cbr) is .Some(.ReturnType)
+        let fro = vt_ccall_add_fn(mut m, "vt.repr.bpro$d", [
+            compiler.BirParam { slot: 0, name: "x", ty: t, convention: .Read },
+        ], VT_UNIT, .None)
+        let frw = vt_ccall_add_fn(mut m, "vt.repr.bprw$d", [
+            compiler.BirParam { slot: 0, name: "x", ty: t, convention: .Inout },
+        ], VT_UNIT, .None)
+        let fopt = vt_ccall_add_fn(mut m, "vt.repr.bpopt$d", [
+            compiler.BirParam { slot: 0, name: "x", ty: opt_t, convention: .Read },
+        ], VT_UNIT, .None)
+        assert vt_ccall_cb_rule(m, compiler.CCallback {
+            params: [.StructPtr { writable: false, nullable: false }],
+            ret: .Void, target: .Some(fro), captures: 0,
+        }) is .Some(.ParamType)
+        assert vt_ccall_cb_rule(m, compiler.CCallback {
+            params: [.StructPtr { writable: true, nullable: false }],
+            ret: .Void, target: .Some(frw), captures: 0,
+        }) is .Some(.ParamType)
+        assert vt_ccall_cb_rule(m, compiler.CCallback {
+            params: [.StructPtr { writable: false, nullable: true }],
+            ret: .Void, target: .Some(fopt), captures: 0,
+        }) is .Some(.ParamType)
+    }
+    // ByValue CCall StructVal also rejects Default-repr struct.
+    assert vt_ccall_val(
+        m, .StructVal { def: 40 }, VT_STAMP, .MakeStruct { dst: 0, struct_hash: 40, fields: [] },
+    ) is .Some(.ParamType)
+
+    let good_pairs = [
+        (c_d, c_t), (np_d, np_t), (un_d, un_t), (tr_s_d, tr_s_t),
+        (tr_c_d, tr_c_t), (tr_ti_d, tr_ti_t), (tag_e_d, tag_e_t), (tr_he_d, tr_he_t),
+    ]
+    for (d, t) in good_pairs {
+        assert vt_ccall_place(m, .StructVal { def: d }, t) is .None
+        assert vt_ccall_ret(m, .StructVal { def: d }, t) is .None
+        assert vt_ccall_place(m, .StructPtr { writable: false, nullable: false }, t) is .None
+        assert vt_ccall_place(m, .StructPtr { writable: true, nullable: false }, t) is .None
+        let fm = vt_ccall_add_fn(mut m, "vt.repr.gm$d", [
+            compiler.BirParam { slot: 0, name: "x", ty: t, convention: .Move },
+        ], t, .None)
+        assert vt_ccall_cb_rule(m, compiler.CCallback {
+            params: [.StructVal { def: d }], ret: .StructVal { def: d },
+            target: .Some(fm), captures: 0,
+        }) is .None
+    }
+
+    // Default-repr out-sinks (Bytes, StringPool, Vec<u8>) cross only as extern writable
+    // non-nullable StructPtr, never as StructVal, read-only/nullable, or callback StructPtr.
+    let (bytes_d, bytes_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.bytes", [f("data", buf_u8_ty), f("len", VT_U64)], .Default, false,
+    )
+    let (pool_d, pool_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.pool", [f("buf", bytes_t)], .Default, false,
+    )
+    let (vec_d, vec_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.vec", [f("items", buf_u8_ty)], .Default, false,
+    )
+    let (_, lin_vec_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.lvec", [f("items", buf_u8_ty)], .Default, true,
+    )
+    assert vt_ccall_place(m, .StructPtr { writable: true, nullable: false }, lin_vec_t)
+        is .Some(.ParamType)
+    // Option<Vec<u8>> is a 1-field buf wrapper so concrete layout niches it (COptionShape);
+    // Option<Bytes> and Option<StringPool> stay Tagged (ParamType), and abstract mode hits
+    // c_param_place_ty_ok's nullable rejection (ParamType) for all three.
+    for (d, t, opt_rule) in [
+        (bytes_d, bytes_t, compiler.VerifyRule.ParamType),
+        (pool_d, pool_t, compiler.VerifyRule.ParamType),
+        (vec_d, vec_t, compiler.VerifyRule.COptionShape),
+    ] {
+        assert vt_ccall_place(m, .StructPtr { writable: true, nullable: false }, t) is .None
+        assert vt_ccall_place(m, .StructPtr { writable: false, nullable: false }, t)
+            is .Some(.ParamType)
+        assert vt_ccall_place(m, .StructVal { def: d }, t) is .Some(.ParamType)
+        let opt_t = vt_ccall_add_opt(mut m, "vt.repr.so$d", t)
+        assert vt_ccall_place(m, .StructPtr { writable: true, nullable: true }, opt_t)
+            == .Some(opt_rule)
+        assert vt_ccall_abs_place(m, .StructPtr { writable: true, nullable: true }, opt_t)?
+            is .Some(.ParamType)
+        let fs = vt_ccall_add_fn(mut m, "vt.repr.scb$d", [
+            compiler.BirParam { slot: 0, name: "s", ty: t, convention: .Inout },
+        ], VT_UNIT, .None)
+        assert vt_ccall_cb_rule(m, compiler.CCallback {
+            params: [.StructPtr { writable: true, nullable: false }],
+            ret: .Void, target: .Some(fs), captures: 0,
+        }) is .Some(.ParamType)
+    }
+
+    // Abstract (!concrete) still rejects a present Default row, and defers an absent row
+    // (including a StringPool whose inner Bytes row is absent).
+    assert vt_ccall_abs_place(m, .StructVal { def: pad_d }, pad_t)? is .Some(.ParamType)
+    let miss_d = m.refs.len().to_u32()
+    m.refs.push(.Layout { id: compiler.layout_hash_str("vt.repr.miss") })
+    let miss_t = m.types.len().to_u32()
+    m.types.push(.Struct { def: miss_d })
+    let (_, pool_miss_t) = vt_ccall_add_struct(
+        mut m, "vt.repr.pmiss", [f("buf", miss_t)], .Default, false,
+    )
+    assert vt_ccall_abs_place(m, .StructPtr { writable: true, nullable: false }, pool_miss_t)?
+        is .None
+    assert vt_ccall_place(m, .StructPtr { writable: true, nullable: false }, pool_miss_t)
+        is .Some(.ParamType)
 }

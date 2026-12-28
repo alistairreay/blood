@@ -1380,3 +1380,38 @@ test "timeline: smoother and ease_window stay in [0, 1] and monotone near the en
     assert near_end <= at_end
     assert at_end == 1.0
 }
+
+test "timeline: SpeedChange.at_cue keeps exact blend-end source and crossing" {
+    let above_one = f64_from_order_key(f64_order_key(1.0) + 1)
+    let s = SpeedChange { initial: 1.0, hold: 0.7, blend: 0.2, final_rate: 2.0 }
+    let cues: [(u64, u64, f64)] = [(0, ms(900), 0.9), (ms(100), ms(1000), 1.0), (ms(200), ms(1100), 1.1)]
+    for (cue_ns, end_ns, end_s) in cues {
+        let r = s.at_cue(cue_ns, end_ns)?
+        assert r.at(end_s) == 1.0
+        assert r.first_crossing(1.0) == .Some(end_s)
+        assert r.first_crossing(above_one) == .None
+    }
+    // Uncompensated `initial * hold + mid * blend` rounds 0.1 + 1.5 * 0.6 down by 1 ULP.
+    let s2 = SpeedChange { initial: 1.0, hold: 0.1, blend: 0.6, final_rate: 2.0 }
+    let r2 = s2.at_cue(0, ms(700))?
+    assert r2.at(0.7) == 1.0
+    assert r2.first_crossing(1.0) == .Some(0.7)
+    assert r2.first_crossing(above_one) == .None
+}
+
+test "timeline: TimeRamp.compile accepts exact boundary cubics from and to rest" {
+    let rate = 8.53125
+    let steeper = f64_from_order_key(f64_order_key(rate) + 1)
+    let from_rest = TimeRamp.compile([time_pin(0.0, 0.0, 0.0), time_pin(32.0, 91.0, rate)])?
+    assert from_rest.at(16.0) == 11.375
+    let to_rest = TimeRamp.compile([time_pin(0.0, 0.0, rate), time_pin(32.0, 91.0, 0.0)])?
+    assert to_rest.at(16.0) == 79.625
+    let neg_from = TimeRamp.compile([time_pin(0.0, 0.0, 0.0), time_pin(32.0, -91.0, -rate)])?
+    assert neg_from.at(16.0) == -11.375
+    let neg_to = TimeRamp.compile([time_pin(0.0, 0.0, -rate), time_pin(32.0, -91.0, 0.0)])?
+    assert neg_to.at(16.0) == -79.625
+    assert ramp_rejects([time_pin(0.0, 0.0, 0.0), time_pin(32.0, 91.0, steeper)])
+    assert ramp_rejects([time_pin(0.0, 0.0, steeper), time_pin(32.0, 91.0, 0.0)])
+    assert ramp_rejects([time_pin(0.0, 0.0, 0.0), time_pin(32.0, -91.0, -steeper)])
+    assert ramp_rejects([time_pin(0.0, 0.0, -steeper), time_pin(32.0, -91.0, 0.0)])
+}

@@ -29,20 +29,42 @@
 /// - `VIEW_EOL`: contextual `view` followed only by horizontal whitespace and a
 ///   line break or `//` line comment, so `view` stays a bare identifier instead
 ///   of opening `view T` across a newline (`eat_view_type` in `parse/type.blood`).
+/// - `APPLIED_END`: zero-width guard after a standalone `applied_expr`'s
+///   closing `>`, mirroring `type_scan_close_step`
+///   (`parse/expr/type_args.blood`). Emitted when the next token is `)`, `]`,
+///   `}`, `,`, `;`, EOF, or follows a newline without continuing a `MEMBER_DOT`
+///   chain (so `\n.Variant`, `\n.{`, and `\n..` end the applied value while
+///   `\n.method` stays a member access). Returns false on `//` so line/doc
+///   comments are skipped as extras first.
+/// - `APPLIED_LBRACE`: zero-width guard after a closing `>` when the next
+///   token is a same-line `{`, emitted before `NO_NL_CLOSURE_LBRACE` so
+///   `applied_expr`'s negative-precedence fallback is limited to same-line `{`
+///   headers (`if f<T> { a }`, `match f<T> { ... }`) while `applied_head` still
+///   accepts it for `T<U> { ... }` and `f<T> { x => ... }`.
+/// - `TYPE_ARG_NL`: zero-width newline separator between items inside
+///   `type_arguments`, mirroring `parse_expr_type_args`
+///   (`parse/closure.blood`). Emitted only after a line break when the next
+///   token can start a type argument (not `,`, `>`, `//`, or a type
+///   continuation such as `.`, `->`, `=>`, `<`, `:`, `from {`, or same-line
+///   `fails E` / `fails {`).
 /// - `NO_POSTFIX_OPEN`: never emitted; valid immediately after contextual
-///   prefix keywords (`assert`, `fail`, `try`, `defer`, `errdefer`) so `(`,
-///   `[`, and adjacent `"` stay plain operands rather than postfixing or
-///   tagging the keyword.
+///   prefix keywords (`assert`, `let assert`, `fail`, `try`, `defer`,
+///   `errdefer`) so `(`, `[`, and adjacent `"` stay plain operands or patterns
+///   rather than postfixing or tagging the keyword.
 /// - `NO_POSTFIX_BRACE`: never emitted; valid immediately after `fail`, `try`,
-///   `defer`, and `errdefer` (not `assert`, per `assert_operand_start` in
-///   `parse/expr.blood` and `expr_head_forbids_brace` in `parse/words.blood`) so
-///   `{` stays a plain block rather than a paren-less trailing-closure call.
+///   `defer`, `errdefer`, and `let assert` (not bare `assert`, per
+///   `assert_operand_start` in `parse/expr.blood` and `expr_head_forbids_brace`
+///   in `parse/words.blood`) so `{` stays a plain block rather than a
+///   paren-less trailing-closure call.
 /// - `NO_DETACHED_DOT`: never emitted; valid immediately after `assert`,
 ///   `fail`, and `try` so same-line whitespace-separated `.Variant` / `.{`
 ///   stays a plain `.` while attached `assert.member` / `fail.member` /
 ///   `try.member` and indented multiline chains stay member accesses
 ///   (`prefix_expr_head_is_name` and `assert_takes_operand` in
 ///   `parse/expr.blood`).
+/// - `NO_MEMBER_DOT`: never emitted; valid immediately after `let assert` so
+///   `.Variant` and `.{` always start the pattern (`let_assert_marker_follows`
+///   in `parse/control.blood`).
 /// - `TAG_OPEN`: zero-width marker emitted immediately before `"` (no
 ///   intervening whitespace or comment) when `NO_POSTFIX_OPEN` is not valid, so
 ///   statement-leading `defer"x"` / `errdefer"x"` parse as `defer_statement`
@@ -66,9 +88,13 @@ enum TokenType {
   NO_NL_CLOSURE_LBRACE,
   MEMBER_DOT,
   VIEW_EOL,
+  APPLIED_END,
+  APPLIED_LBRACE,
+  TYPE_ARG_NL,
   NO_POSTFIX_OPEN,
   NO_POSTFIX_BRACE,
   NO_DETACHED_DOT,
+  NO_MEMBER_DOT,
   TAG_OPEN,
   PLAIN_STRING_HOLE,
   INVALID_PLAIN_STRING_HOLE,
@@ -366,11 +392,29 @@ static bool skip_string_or_block_string(TSLexer *lexer, size_t *budget,
       return true;
     }
   }
+  bool at_line_start = false;
+  bool quotes_at_line_start = false;
+  if (is_block && mode == BALANCE_STRING_HOLE) {
+    // Match `block_string_first_line` in `parse/string/scan.blood`: only
+    // spaces/tabs may precede the required line break after the opening `"""`.
+    while (!lexer->eof(lexer) &&
+           (lexer->lookahead == ' ' || lexer->lookahead == '\t')) {
+      if (!advance_bounded(lexer, budget)) return false;
+    }
+    if (lexer->eof(lexer) || !is_newline(lexer->lookahead)) return false;
+    int32_t nl = lexer->lookahead;
+    if (!advance_bounded(lexer, budget)) return false;
+    if (nl == '\r' && !lexer->eof(lexer) && lexer->lookahead == '\n') {
+      if (!advance_bounded(lexer, budget)) return false;
+    }
+    at_line_start = true;
+  }
   uint32_t quotes = 0;
   while (!lexer->eof(lexer)) {
     int32_t c = lexer->lookahead;
     if (c == '\\') {
       quotes = 0;
+      at_line_start = false;
       if (mode == BALANCE_STRING_HOLE) {
         if (!skip_hole_escape(lexer, budget, kind)) return false;
       } else {
@@ -380,6 +424,7 @@ static bool skip_string_or_block_string(TSLexer *lexer, size_t *budget,
       }
     } else if (kind == STR_PLAIN && c == '$') {
       quotes = 0;
+      at_line_start = false;
       if (!advance_bounded(lexer, budget)) return false;
       if (!lexer->eof(lexer) && lexer->lookahead == '$') {
         if (!advance_bounded(lexer, budget)) return false;
@@ -388,6 +433,7 @@ static bool skip_string_or_block_string(TSLexer *lexer, size_t *budget,
       }
     } else if (mode == BALANCE_STRING_HOLE && kind == STR_C && c == '$') {
       quotes = 0;
+      at_line_start = false;
       if (!advance_bounded(lexer, budget)) return false;
       if (!lexer->eof(lexer) && lexer->lookahead == '$') {
         if (!advance_bounded(lexer, budget)) return false;
@@ -399,14 +445,30 @@ static bool skip_string_or_block_string(TSLexer *lexer, size_t *budget,
     } else if (c == '"') {
       if (!advance_bounded(lexer, budget)) return false;
       if (!is_block) return true;
+      if (quotes == 0) quotes_at_line_start = at_line_start;
+      at_line_start = false;
       quotes++;
-      if (quotes == 3) return true;
+      if (quotes == 3) {
+        // Match `block_string_scan_end_depth`: closer must start a line (after
+        // spaces/tabs) and cannot be followed by a fourth `"`.
+        if (mode == BALANCE_STRING_HOLE &&
+            (!quotes_at_line_start ||
+             (!lexer->eof(lexer) && lexer->lookahead == '"'))) {
+          return false;
+        }
+        return true;
+      }
     } else {
       if (mode == BALANCE_STRING_HOLE &&
           ((kind == STR_BYTES && c >= 128) || (kind == STR_C && c == 0))) {
         return false;
       }
       quotes = 0;
+      if (is_newline(c)) {
+        at_line_start = true;
+      } else if (c != ' ' && c != '\t') {
+        at_line_start = false;
+      }
       if (!advance_bounded(lexer, budget)) return false;
     }
   }
@@ -752,8 +814,15 @@ bool tree_sitter_blood_external_scanner_scan(void *payload, TSLexer *lexer,
 
   if (!valid_symbols[RAW_STRING] && !valid_symbols[NO_NL_LBRACKET] &&
       !valid_symbols[NO_NL_LPAREN] && !valid_symbols[NO_NL_CLOSURE_LBRACE] &&
-      !valid_symbols[MEMBER_DOT] && !valid_symbols[VIEW_EOL]) {
+      !valid_symbols[MEMBER_DOT] && !valid_symbols[VIEW_EOL] &&
+      !valid_symbols[APPLIED_END] && !valid_symbols[APPLIED_LBRACE] &&
+      !valid_symbols[TYPE_ARG_NL]) {
     return false;
+  }
+
+  if (valid_symbols[APPLIED_END] || valid_symbols[APPLIED_LBRACE] ||
+      valid_symbols[TYPE_ARG_NL]) {
+    lexer->mark_end(lexer);
   }
 
   bool saw_newline = false;
@@ -769,7 +838,92 @@ bool tree_sitter_blood_external_scanner_scan(void *payload, TSLexer *lexer,
       break;
     }
   }
-  if (lexer->eof(lexer)) return false;
+  if (lexer->eof(lexer)) {
+    if (valid_symbols[APPLIED_END]) {
+      lexer->result_symbol = APPLIED_END;
+      return true;
+    }
+    return false;
+  }
+
+  if (valid_symbols[APPLIED_END]) {
+    int32_t c = lexer->lookahead;
+    if (c == '/') {
+      lexer->advance(lexer, false);
+      if (!lexer->eof(lexer) && lexer->lookahead == '/') return false;
+      if (saw_newline) {
+        lexer->result_symbol = APPLIED_END;
+        return true;
+      }
+      return false;
+    }
+    if (c == ')' || c == ']' || c == '}' || c == ',' || c == ';') {
+      lexer->result_symbol = APPLIED_END;
+      return true;
+    }
+    if (saw_newline) {
+      if (c == '.') {
+        lexer->advance(lexer, false);
+        if (!lexer->eof(lexer) && lexer->lookahead == '.') {
+          lexer->result_symbol = APPLIED_END;
+          return true;
+        }
+        bool can_member_dot =
+            valid_symbols[MEMBER_DOT] && !valid_symbols[NO_MEMBER_DOT];
+        if (!can_member_dot) {
+          lexer->result_symbol = APPLIED_END;
+          return true;
+        }
+        int32_t next = lexer->eof(lexer) ? 0 : lexer->lookahead;
+        if ((next >= 'A' && next <= 'Z') || next == '{') {
+          lexer->result_symbol = APPLIED_END;
+          return true;
+        }
+        lexer->mark_end(lexer);
+        if (is_hspace(next) || is_newline(next) || next == '/') {
+          next = peek_next_token_char(lexer, NULL, NULL);
+          if ((next >= 'A' && next <= 'Z') || next == '{') return false;
+        }
+        lexer->result_symbol = MEMBER_DOT;
+        return true;
+      }
+      // Checked before VIEW_EOL and RAW_STRING so a next-line `v...` or `r...`
+      // does not return false early; the next lex step scans that token.
+      lexer->result_symbol = APPLIED_END;
+      return true;
+    }
+  }
+
+  if (valid_symbols[APPLIED_LBRACE] && !saw_newline &&
+      lexer->lookahead == '{') {
+    lexer->result_symbol = APPLIED_LBRACE;
+    return true;
+  }
+
+  if (valid_symbols[TYPE_ARG_NL] && saw_newline) {
+    int32_t c = lexer->lookahead;
+    if (c == 'f') {
+      size_t budget = MAX_LOOKAHEAD;
+      char buf[8];
+      size_t len = 0;
+      enum IdentKind kind = scan_ident(lexer, &budget, buf, sizeof(buf), &len);
+      if (kind == IDENT_PLAIN && ident_eq(buf, sizeof(buf), len, "from")) {
+        if (peek_next_token_char(lexer, &budget, NULL) == '{') return false;
+      } else if (kind == IDENT_PLAIN &&
+                 ident_eq(buf, sizeof(buf), len, "fails")) {
+        bool after_nl = false;
+        int32_t next = peek_next_token_char(lexer, &budget, &after_nl);
+        if (next == '{' || (!after_nl && is_ident_start(next))) return false;
+      }
+      lexer->result_symbol = TYPE_ARG_NL;
+      return true;
+    }
+    if (is_ident_start(c) || is_digit(c) || c == '(' || c == '[' ||
+        c == '|' || c == '$') {
+      lexer->result_symbol = TYPE_ARG_NL;
+      return true;
+    }
+  }
 
   if (valid_symbols[VIEW_EOL] && lexer->lookahead == 'v') {
     for (const char *p = "view"; *p != '\0'; p++) {
@@ -824,7 +978,7 @@ bool tree_sitter_blood_external_scanner_scan(void *payload, TSLexer *lexer,
     return false;
   }
 
-  if (valid_symbols[MEMBER_DOT] &&
+  if (valid_symbols[MEMBER_DOT] && !valid_symbols[NO_MEMBER_DOT] &&
       !(valid_symbols[NO_DETACHED_DOT] && !saw_newline && saw_hspace) &&
       lexer->lookahead == '.') {
     lexer->advance(lexer, false);

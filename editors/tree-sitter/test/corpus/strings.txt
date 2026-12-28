@@ -546,3 +546,22 @@ test name rejects non-ASCII hex in r#b tagged literal
 test "bad ${r#b"\xff"}" { assert true }
 
 ---
+
+=============================================
+test name rejects inline block string in hole
+:error
+=============================================
+
+test "case ${... """bad"""}" { true }
+
+---
+
+======================================================
+test name rejects mid-line block string closer in hole
+:error
+======================================================
+
+test "case ${"""
+  bad"""}" { true }
+
+---

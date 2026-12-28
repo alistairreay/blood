@@ -7,10 +7,16 @@ priv fn lp_is_llvm_bitcode(b: [u8]) -> bool {
         || std.bytes.starts_with(b, [0xdeu8, 0xc0u8, 0x17u8, 0x0bu8])
 }
 
+/// Whether Mach-O load-command inspection also rejects umbrella/re-export load commands.
+@derive(Copy, Eq)
+priv enum MachoReexports { Allow, Reject }
+
 /// Inspect a thin Mach-O image (`MH_MAGIC_64 = 0xFEED_FACF`, or `0xFEED_FACE` 32-bit slice when
-/// `!require_64`) and fail closed (`false`) if malformed or if ANY load command carries
-/// `LC_LINKER_OPTION` (`0x2D`, emitted by `#pragma comment(lib, ...)` or Objective-C `@import`).
-priv fn lp_macho_thin_no_linker_option(slice: [u8], require_64: bool) -> bool {
+/// `!require_64`) and fail closed (`false`) if malformed, if ANY load command carries
+/// `LC_LINKER_OPTION` (`0x2D`, emitted by `#pragma comment(lib, ...)` or Objective-C `@import`), or
+/// (when `reexports` is `.Reject`) if it carries `LC_SUB_UMBRELLA` (`0x13`), `LC_SUB_LIBRARY`
+/// (`0x15`), or `LC_REEXPORT_DYLIB` (`0x1F | LC_REQ_DYLD`).
+priv fn lp_macho_thin_no_linker_option(slice: [u8], require_64: bool, reexports: MachoReexports = .Allow) -> bool {
     if slice.len() < 28 || lp_is_llvm_bitcode(slice) { return false }
     let magic = std.bytes.load_u32_le(slice, 0)
     let hdr_len: u64 = if magic == 0xFEED_FACFu32 {
@@ -31,7 +37,11 @@ priv fn lp_macho_thin_no_linker_option(slice: [u8], require_64: bool) -> bool {
         let cmd = std.bytes.load_u32_le(slice, pos)
         let cmdsize = std.bytes.load_u32_le(slice, pos + 4).to_u64()
         if cmdsize < 8 || (cmdsize & 3u64) != 0 || cmdsize > end - pos { return false }
-        if (cmd & 0x7FFF_FFFFu32) == 0x2Du32 { return false }
+        let cmd_id = cmd & 0x7FFF_FFFFu32
+        if cmd_id == 0x2Du32 { return false }
+        if reexports is .Reject && (cmd_id == 0x13u32 || cmd_id == 0x15u32 || cmd_id == 0x1Fu32) {
+            return false
+        }
         pos += cmdsize
     }
     pos == end
@@ -99,42 +109,52 @@ priv fn lp_ar_object_spans(bytes: [u8]) -> Option<Vec<(u64, u64)>> {
     .Some(out)
 }
 
-priv fn lp_macho_ar_no_linker_option(bytes: [u8]) -> bool {
+priv fn lp_macho_ar_no_linker_option(bytes: [u8], reexports: MachoReexports = .Allow) -> bool {
     let .Some(spans) = lp_ar_object_spans(bytes) else { return false }
     for (off, sz) in spans {
         let .Some(payload) = binfmt.span(bytes, off, sz) else { return false }
-        if !lp_macho_thin_no_linker_option(payload, false) { return false }
+        if !lp_macho_thin_no_linker_option(payload, false, reexports) { return false }
     }
     true
 }
 
 /// Inspect any Apple Mach-O object, `.a` archive, or thin/universal `.dylib` / framework binary.
 /// Fails closed on fat `.o` when `is_job_obj` is true, on >64 fat slices, on malformed load
-/// commands, on LTO bitcode, or on any `LC_LINKER_OPTION` (`0x2D`) command in any slice/member.
-priv fn lp_macho_no_linker_option(bytes: [u8], is_job_obj: bool) -> bool {
+/// commands, on LTO bitcode, on any `LC_LINKER_OPTION` (`0x2D`) command, or (when `reexports` is
+/// `.Reject`) on any umbrella/re-export load command in any slice/member.
+priv fn lp_macho_no_linker_option(bytes: [u8], is_job_obj: bool, reexports: MachoReexports = .Allow) -> bool {
     if bytes.len() < 4 || lp_is_llvm_bitcode(bytes) || std.bytes.starts_with(bytes, b"!<thin>\n") {
         return false
     }
     if is_job_obj {
-        return lp_macho_thin_no_linker_option(bytes, true)
+        return lp_macho_thin_no_linker_option(bytes, true, reexports)
     }
     if std.bytes.starts_with(bytes, b"!<arch>\n") {
-        return lp_macho_ar_no_linker_option(bytes)
+        return lp_macho_ar_no_linker_option(bytes, reexports)
     }
     if binfmt.fat_header(bytes) is .Some(fh) {
         let .Some(spans) = macho_fat_slice_spans(bytes, fh) else { return false }
         for (off, sz) in spans {
             let .Some(sub) = binfmt.span(bytes, off, sz) else { return false }
             let ok = if std.bytes.starts_with(sub, b"!<arch>\n") {
-                lp_macho_ar_no_linker_option(sub)
+                lp_macho_ar_no_linker_option(sub, reexports)
             } else {
-                lp_macho_thin_no_linker_option(sub, false)
+                lp_macho_thin_no_linker_option(sub, false, reexports)
             }
             if !ok { return false }
         }
         return true
     }
-    lp_macho_thin_no_linker_option(bytes, false)
+    lp_macho_thin_no_linker_option(bytes, false, reexports)
+}
+
+/// Whether an already-validated Mach-O candidate may re-export symbols from an unhashed library.
+/// Text-based `.tbd` stubs are treated as unproved (YAML/JSON re-export keys are not parsed here),
+/// and binary Mach-O images (thin, fat, or archive members) are checked for `LC_REEXPORT_DYLIB`,
+/// `LC_SUB_UMBRELLA`, and `LC_SUB_LIBRARY`.
+priv fn lp_macho_has_unproved_reexport(path: str, bytes: [u8]) -> bool {
+    if path.ends_with(".tbd") { return true }
+    !lp_macho_no_linker_option(bytes, false, .Reject)
 }
 
 priv fn lp_is_win_std_crt_stem(stem: str) -> bool {
@@ -293,14 +313,6 @@ priv fn lp_coff_section_name_span(b: [u8], raw8: [u8], strtab_off: u64, has_strt
     LpCoffSecSpan.Strtab(start, end)
 }
 
-priv fn lp_coff_section_name(b: [u8], raw8: [u8], strtab_off: u64, has_strtab: bool) -> Option<str> {
-    match lp_coff_section_name_span(b, raw8, strtab_off, has_strtab) {
-        LpCoffSecSpan.Invalid => .None,
-        LpCoffSecSpan.Short(len) => (try std.bytes.to_str(raw8[0..len])).ok(),
-        LpCoffSecSpan.Strtab(start, end) => (try std.bytes.to_str(b[start..end])).ok(),
-    }
-}
-
 priv fn lp_coff_section_is_drectve(b: [u8], raw8: [u8], strtab_off: u64, has_strtab: bool) -> Option<bool> {
     match lp_coff_section_name_span(b, raw8, strtab_off, has_strtab) {
         LpCoffSecSpan.Invalid => .None,
@@ -456,40 +468,13 @@ priv fn lp_inspect_coff_archive_strict(
     true
 }
 
-/// Strict ELF64 / `ar` `.deplibs` extraction for `prove_native_inputs`: fails closed (`false`)
-/// on empty files, thin archives, non-ELF64 inputs, malformed archive/ELF headers, compressed or
-/// out-of-bounds `.deplibs` sections, non-NUL-terminated sections, or `-`/`@`/`:`/control/non-UTF8 names.
-priv fn lp_elf64_deplib_entry_ok(entry: [u8]) -> bool {
-    if entry.len() == 0 || entry[0] == '-' || entry[0] == '@' || entry[0] == ':' { return false }
-    for i in 0..entry.len() {
-        let c = entry[i]
-        if c < ' ' || c == 127u8 { return false }
-    }
-    true
-}
-
+/// Strict ELF64 `.deplibs` extraction for `prove_native_inputs`: refuses LLVM bitcode and
+/// non-ELF64 or malformed images, and delegates `SHT_LLVM_DEPENDENT_LIBRARIES` parsing and entry
+/// validation to [[blood.drive_core.push_elf64_file_deplibs]].
 priv fn lp_push_elf64_file_deplibs_strict(bytes: [u8], mut out: Vec<str>, mut seen: Set<str>) -> bool {
     if lp_is_llvm_bitcode(bytes) { return false }
     let .Some(file) = binfmt.parse_elf64(bytes) else { return false }
-    for sh in file.shdrs {
-        if sh.sh_type != binfmt.SHT_LLVM_DEPENDENT_LIBRARIES { continue }
-        if (sh.sh_flags & 0x800u64) != 0 { return false }
-        let .Some(sec) = binfmt.span(bytes, sh.sh_offset, sh.sh_size) else { return false }
-        if sec.len() == 0 { continue }
-        let start: u64 = 0
-        for i in 0..sec.len() {
-            if sec[i] != 0u8 { continue }
-            if i > start {
-                let chunk = sec[start..i]
-                if !lp_elf64_deplib_entry_ok(chunk) { return false }
-                let .Some(name) = (try std.bytes.to_str(chunk)).ok() else { return false }
-                if seen.insert(name.clone()) { out.push(name) }
-            }
-            start = i + 1
-        }
-        if start < sec.len() { return false }
-    }
-    true
+    blood.drive_core.push_elf64_file_deplibs(mut out, mut seen, bytes, file) is .Ok
 }
 
 priv fn lp_push_elf_deplibs_strict(bytes: [u8], mut out: Vec<str>, mut seen: Set<str>) -> bool {
@@ -882,6 +867,21 @@ priv fn object_init_sections(bytes: [u8], format: compiler.ObjFormat) -> ObjectI
     }
 }
 
+/// Fold a precomputed init-section classification into `acc`, keeping `.Present` over `.Unknown`
+/// and `.Unknown` over `.Absent` with the first offending `path`.
+priv fn fold_init_sections(
+    mut acc: NativeBuildProof.InitSections,
+    path: str,
+    item: ObjectInitSections,
+) {
+    if acc is .Present { return }
+    match item {
+        .Absent => ()
+        .Present => acc = .Present { path: path.clone() }
+        .Unknown => if acc is .Absent { acc = .Unknown { path: path.clone() } }
+    }
+}
+
 /// Fold one authenticated object or archive's init-section classification into `acc`, keeping
 /// `.Present` over `.Unknown` and `.Unknown` over `.Absent` with the first offending `path`.
 priv fn record_init_sections(
@@ -891,9 +891,5 @@ priv fn record_init_sections(
     fmt: compiler.ObjFormat,
 ) {
     if acc is .Present { return }
-    match object_init_sections(bytes, fmt) {
-        .Absent => ()
-        .Present => acc = .Present { path: path.clone() }
-        .Unknown => if acc is .Absent { acc = .Unknown { path: path.clone() } }
-    }
+    fold_init_sections(mut acc, path, object_init_sections(bytes, fmt))
 }

@@ -938,18 +938,18 @@ test "hot build: two real dylibs share host TLS on main and pthread, heap budget
 namespace hot
 extern service HotProbe {
     fn mode() -> i32 = "hot_mode"
-    fn run(base: u64, state: u64) -> i32 = "hot_run"
-    fn check(base: u64) -> i32 = "hot_check"
-    fn allocate() -> u64 = "hot_allocate"
+    fn run(base: std.ffi.CU64, state: std.ffi.CU64) -> i32 = "hot_run"
+    fn check(base: std.ffi.CU64) -> i32 = "hot_check"
+    fn allocate() -> std.ffi.CU64 = "hot_allocate"
     fn marker() -> i32 = "hot_native_marker"
-    fn rejected() -> u64 = "hot_rejected_tick"
+    fn rejected() -> std.ffi.CU64 = "hot_rejected_tick"
 }
 @export("hot_host_thread")
 fn hot_host_thread() -> i32 needs { HotProbe } {
-    provide { std.mem.Arena } { HotProbe.check(std.hot_probe.arena_base()) }
+    provide { std.mem.Arena } { HotProbe.check(std.ffi.CU64.from_u64(std.hot_probe.arena_base())) }
 }
 @budget(max_heap_allocs: 0)
-fn hot_budget() -> u64 needs { HotProbe } { HotProbe.allocate() }
+fn hot_budget() -> u64 needs { HotProbe } { HotProbe.allocate().to_u64() }
 fn main() -> u8 {
     provide { std.mem.Arena, HotProbe } {
         let mode = HotProbe.mode()
@@ -959,7 +959,7 @@ fn main() -> u8 {
         let p = std.hot_probe.alloc_buf()
         std.hot_probe.store_at(p, 0, 10)
         std.hot_probe.store_at(p, 8, 20)
-        let rc = HotProbe.run(std.hot_probe.arena_base(), p)
+        let rc = HotProbe.run(std.ffi.CU64.from_u64(std.hot_probe.arena_base()), std.ffi.CU64.from_u64(p))
         std.hot_probe.free_buf(p)
         if rc == 0 { 0u8 } else { 96u8 }
     }
@@ -975,7 +975,7 @@ fn main() -> u8 {
         hot_build_plugin(dir, 100)?
         hot_build(dir, "hot.hot_tick", "gen2.dylib", blood.drive_core.LinkKind.Dylib, Option.Some("hot.State"))?
         hot_build_write("$dir/src/state.blood", "namespace hot;\n@repr(C) struct State { second: u64, first: u64 }\n")?
-        hot_build_write("$dir/src/plugin.blood", "namespace hot;\n@export(\"hot_tick\")\nfn hot_tick(p: u64, op: u64) -> u64 needs { HotProbe } { HotProbe.rejected() }\n")?
+        hot_build_write("$dir/src/plugin.blood", "namespace hot;\n@export(\"hot_tick\")\nfn hot_tick(p: u64, op: u64) -> u64 needs { HotProbe } { HotProbe.rejected().to_u64() }\n")?
         hot_build(dir, "hot.hot_tick", "swapped.dylib", blood.drive_core.LinkKind.Dylib, Option.Some("hot.State"))?
         let child = std.sys.command("/usr/bin/env")
         std.sys.arg(mut child, "BLOOD_HOT_BUDGET=1")

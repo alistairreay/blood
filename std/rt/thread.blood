@@ -495,7 +495,7 @@ pub fn thread_posix_create(
     } else {
         stack_rc
     }
-    let tid: u64 = 0
+    let tid = std.ffi.CULong.from_u64(0)
     let rc = if guard_rc == 0 {
         provide { ThreadSys } {
             ThreadSys.create(mut tid, .Some(attr), .Raw(entry_addr), .Raw(cb))
@@ -504,8 +504,10 @@ pub fn thread_posix_create(
         guard_rc
     }
     if rc == 0 {
-        rt_store_u64(cb, THREAD_OS_HANDLE_OFF, tid)
-        rt_store_u64(cb, THREAD_OS_TID_OFF, tid)
+        // Keep publication free of step-counted calls after pthread_create.
+        let raw = tid.bits.to_u64()
+        rt_store_u64(cb, THREAD_OS_HANDLE_OFF, raw)
+        rt_store_u64(cb, THREAD_OS_TID_OFF, raw)
         if parts_addr != 0 {
             rt_store_u64(parts_addr, SPAWN_PARTS_PHASE_OFF, SPAWN_PHASE_PUBLISHED)
         }
@@ -724,9 +726,7 @@ priv fn thread_pool_exit() {
     if page == 0 { return }
     let fp = std.rt.atomic_load_at<u64>(page + POOL_HOOK_OFF, .Acquire)
     if fp == 0 { return }
-    let _ = provide { PoolHookCall } {
-        PoolHookCall.call(fp, POOL_HOOK_THREAD_EXIT, page, 0, 0, 0)
-    }
+    call_pool_hook(fp, POOL_HOOK_THREAD_EXIT, page, 0, 0, 0)
 }
 
 /// One isolated teardown step for [[thread_worker_run]], wrapping [[worker_release_step]] with

@@ -14,7 +14,7 @@ pub extern service COffSys {
     fn lseek(fd: i32, offset: std.ffi.COff, whence: i32) -> std.ffi.COff = "lseek";
 }
 
-test "the six C target scalars hold one 8-byte word in Blood" {
+test "the eight C integer scalars hold one 8-byte word in Blood" {
     assert std.mem.size_of<std.ffi.CLong>() == 8
     assert std.mem.size_of<std.ffi.CULong>() == 8
     assert std.mem.size_of<std.ffi.CSize>() == 8
@@ -23,6 +23,10 @@ test "the six C target scalars hold one 8-byte word in Blood" {
     assert std.mem.align_of<std.ffi.CNfds>() == 8
     assert std.mem.size_of<std.ffi.COff>() == 8
     assert std.mem.align_of<std.ffi.COff>() == 8
+    assert std.mem.size_of<std.ffi.CI64>() == 8
+    assert std.mem.align_of<std.ffi.CI64>() == 8
+    assert std.mem.size_of<std.ffi.CU64>() == 8
+    assert std.mem.align_of<std.ffi.CU64>() == 8
 }
 
 test "every C scalar converts to and from its 64-bit word exactly" {
@@ -30,11 +34,13 @@ test "every C scalar converts to and from its 64-bit word exactly" {
         assert std.ffi.CLong.from_i64(v).to_i64() == v
         assert std.ffi.CSsize.from_i64(v).to_i64() == v
         assert std.ffi.COff.from_i64(v).to_i64() == v
+        assert std.ffi.CI64.from_i64(v).to_i64() == v
     }
     for u in [0u64, 1u64, 4294967296u64, std.u64.MAX] {
         assert std.ffi.CULong.from_u64(u).to_u64() == u
         assert std.ffi.CSize.from_u64(u).to_u64() == u
         assert std.ffi.CNfds.from_u64(u).to_u64() == u
+        assert std.ffi.CU64.from_u64(u).to_u64() == u
     }
 }
 

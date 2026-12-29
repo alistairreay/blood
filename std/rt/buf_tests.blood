@@ -1322,12 +1322,12 @@ priv fn rt_buf_test_mt_latch() {
     }
     if false { let _ = rt_buf_test_nop_pthread_entry(std.ffi.CSize.from_u64(0)) }
     let entry: u64 = std.ffi.CFn.raw(provide { RtBufNopThreadSym } { RtBufNopThreadSym.entry() })
-    let tid: u64 = 0u64
+    let tid = std.ffi.CULong.from_u64(0)
     let rc: i32 = provide { ThreadSys } {
         ThreadSys.create(mut tid, std.Option.None, thread_ptr(entry), thread_ptr(1u64))
     }
     assert rc == 0i32
-    let joined: i32 = provide { ThreadSys } { ThreadSys.join(thread_ptr(tid), std.Option.None) }
+    let joined: i32 = provide { ThreadSys } { ThreadSys.join(thread_ptr(tid.to_u64()), std.Option.None) }
     assert joined == 0i32
     assert host_multi_threaded() && pool_state() == POOL_IDLE
 

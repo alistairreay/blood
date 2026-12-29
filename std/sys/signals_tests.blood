@@ -1763,7 +1763,7 @@ test "a child spawned by an early-closing Linux thread still dies of SIGTERM aft
 
 @target(os: "linux")
 priv shareable extern service SigTestPthread {
-    fn create(mut tid: u64, attr: std.Option<LinuxSigTlsVal>, start: std.ffi.CFn<u64>, arg: LinuxSigTlsVal) -> i32 = "pthread_create";
+    fn create(mut tid: std.ffi.CULong, attr: std.Option<LinuxSigTlsVal>, start: std.ffi.CFn<u64>, arg: LinuxSigTlsVal) -> i32 = "pthread_create";
     fn join(tid: LinuxSigTlsVal, ret: std.Option<LinuxSigTlsVal>) -> i32 = "pthread_join";
 }
 
@@ -1821,12 +1821,12 @@ priv fn sig_test_spawn_join(arg: u64) -> (i32, i32) {
     if std.os.linux() {
         if false { let _ = sig_test_pthread_entry(std.ffi.CSize.from_u64(0)) }
         let entry: std.ffi.CFn<u64> = provide { SigTestPthreadSym } { SigTestPthreadSym.entry() }
-        let pt: u64 = 0u64
+        let pt = std.ffi.CULong.from_u64(0)
         let rc: i32 = provide { SigTestPthread } {
             SigTestPthread.create(mut pt, Option.None, entry, LinuxSigTlsVal.Raw { addr: arg })
         }
-        if rc == 0i32 && pt != 0u64 {
-            let jrc: i32 = provide { SigTestPthread } { SigTestPthread.join(LinuxSigTlsVal.Raw { addr: pt }, Option.None) }
+        if rc == 0i32 && pt.to_u64() != 0u64 {
+            let jrc: i32 = provide { SigTestPthread } { SigTestPthread.join(LinuxSigTlsVal.Raw { addr: pt.to_u64() }, Option.None) }
             (rc, jrc)
         } else {
             (rc, -1i32)

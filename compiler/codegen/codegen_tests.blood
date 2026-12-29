@@ -2190,10 +2190,18 @@ test "c_layout_target_int_mismatch short-circuits Linux and caches 24-deep diamo
     let size24 = cg_target_int_diamond(24u32, BirRepr.TargetInt { kind: CTargetIntKind.Size, signed: false })
     let nfds24 = cg_target_int_diamond(24u32, BirRepr.TargetInt { kind: CTargetIntKind.Nfds, signed: false })
     let off24 = cg_target_int_diamond(24u32, BirRepr.TargetInt { kind: CTargetIntKind.Off, signed: true })
+    for signed in [true, false] {
+        let exact = cg_target_int_diamond(24u32, .TargetInt { kind: .Exact64, signed })
+        for t in [LlvmTarget.Armv7Linux, .Wasm32Unknown, .Wasm32Wasi, .X86_64Windows] {
+            assert c_target_int_bits(t, .Exact64) == 64
+            assert c_layout_target_int_mismatch(exact, t, 24, 0) is .None
+            assert c_def_target_int_mismatch(exact, t, 24, 0) is .None
+        }
+    }
     let long25 = cg_target_int_diamond(25u32, BirRepr.TargetInt { kind: CTargetIntKind.Long, signed: true })
 
     let all_kinds: Vec<CTargetIntKind> = [
-        CTargetIntKind.Long, CTargetIntKind.Size, CTargetIntKind.Nfds, CTargetIntKind.Off,
+        CTargetIntKind.Long, CTargetIntKind.Size, CTargetIntKind.Nfds, CTargetIntKind.Off, CTargetIntKind.Exact64,
     ]
     let linux_targets: Vec<LlvmTarget> = [LlvmTarget.X86_64Linux, LlvmTarget.Aarch64Linux]
     for t in linux_targets {

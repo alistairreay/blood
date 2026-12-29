@@ -1259,6 +1259,23 @@ priv fn fo_ti_sig(name: str) -> blood.Sig {
     fo_sig([blood.TyNode.Int { signed: true, bits: 64 }], blood.SigNode.Struct { origin: sn_origin(blood.resolve.origin("std.ffi", name, 0)), fields: [word], ownership: blood.DeclOwnership.Copy, repr: blood.StructRepr.Transparent }, 0)
 }
 
+test "foreign: exact C integers preserve width and signedness on calls and exports" {
+    let op = fo_op("exact", [fo_view(1), fo_p(.Mut, 2)], 2, false)
+    let service = fo_sig([blood.TyNode.Unit, fo_named(0, []), fo_named(1, [])], .Service { origin: fo_origin(1), ops: [op.clone()], foreign: true }, 0)
+    let env = blood.Sigs {
+        slot: [0], defs: [blood.zero_hash(), blood.zero_hash(), blood.zero_hash()],
+        sigs: [service, fo_ti_sig("CU64"), fo_ti_sig("CI64")], edges: [[.Some(1), .Some(2)], [], []],
+    }
+    let call = fo_derive_in(env, op)?
+    assert call.params[0] is .C { param: .TargetInt { kind: .Exact64, signed: false } }
+    assert call.params[1] is .C { param: .TargetIntPtr { kind: .Exact64, signed: true } }
+    assert call.ret is .C { ret: .TargetInt { kind: .Exact64, signed: true } }
+    let exports = blood.Sigs { slot: [1, 2], ..env.clone() }
+    let exp = export_signature(exports, env.sigs[0].types, [fo_view(2)], fo_ty(1))?
+    assert exp.params[0] is .C { param: .TargetInt { kind: .Exact64, signed: true } }
+    assert exp.ret is .C { ret: .TargetInt { kind: .Exact64, signed: false } }
+}
+
 /// `CLong..COff` classify as `FlatClass.Flat` inside `@repr(C)` structs, slices, and arrays
 /// (their 64-bit layout match is enforced per target at emit), while `Ptr<T>`/`MutPtr<T>` over
 /// target-sized ints stay `FlatClass.BloodOnly` (erased to `u64` in BIR, so emit cannot inspect

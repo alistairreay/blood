@@ -19,7 +19,7 @@ pub shareable extern service std.sys.FsSys {
     @target(os = "linux", os = "macos", os = "wasm") fn getcwd(mut buf: [u8]) -> Option<std.ffi.MutPtr<u8>> = "getcwd";
     @target(os = "linux", os = "macos", os = "wasm") fn link(from: str, to: str) -> i32 fails { std.os.Errno } = "link";
     @target(os: "linux", os: "macos", os: "wasm") priv fn ftruncate_native(fd: i32, len: std.ffi.COff) -> i32 fails { std.os.Errno } = "ftruncate"
-    @target(os: "linux") priv fn ftruncate_large(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate64"
+    @target(os: "linux") priv fn ftruncate_large(fd: i32, len: std.ffi.CI64) -> i32 fails { std.os.Errno } = "ftruncate64"
     @target(os = "linux", os = "macos", os = "wasm") fn fchmod(fd: i32, mode: u32) -> i32 fails { std.os.Errno } = "fchmod";
     /// Clones the file open as `src_fd` to the new path `dst`, under `dst_dirfd` (`AT_FDCWD` for
     /// a path): the clone shares the source's bytes copy-on-write and copies its mode. `dst` must
@@ -28,17 +28,17 @@ pub shareable extern service std.sys.FsSys {
     /// Copies up to `len` bytes from `fd_in` to `fd_out` in the kernel, advancing `off_in` and
     /// `off_out` rather than either descriptor's own offset: how many bytes it moved, `0` at end
     /// of file.
-    @target(os = "linux") fn copy_file_range(fd_in: i32, mut off_in: i64, fd_out: i32, mut off_out: i64, len: std.ffi.CSize, flags: u32) -> std.ffi.CSsize fails { std.os.Errno } = "copy_file_range";
+    @target(os = "linux") fn copy_file_range(fd_in: i32, mut off_in: std.ffi.CI64, fd_out: i32, mut off_out: std.ffi.CI64, len: std.ffi.CSize, flags: u32) -> std.ffi.CSsize fails { std.os.Errno } = "copy_file_range";
     /// Reserves disk space for `[offset, offset + len)` on Linux, returning `0` on success or
     /// a positive POSIX error code directly (never `-1` + `errno`).
-    @target(os: "linux") priv fn posix_fallocate_large(fd: i32, offset: i64, len: i64) -> i32 = "posix_fallocate64"
+    @target(os: "linux") priv fn posix_fallocate_large(fd: i32, offset: std.ffi.CI64, len: std.ffi.CI64) -> i32 = "posix_fallocate64"
     @target(os = "linux") priv fn posix_fallocate_native(fd: i32, offset: std.ffi.COff, len: std.ffi.COff) -> i32 = "posix_fallocate";
     /// Atomically renames/exchanges `from` and `to` on macOS (`<sys/stdio.h>`).
     @target(os = "macos") fn renamex_np(from: str, to: str, flags: u32) -> i32 fails { std.os.Errno } = "renamex_np";
 }
 
 pub fn std.sys.FsSys.lstat(path: str, mut st: std.sys.CStat) -> i32 needs { std.sys.FsSys } fails { std.os.Errno } {
-    if std.rt.linux_ilp32() {
+    if std.os.linux() && std.rt.linux_ilp32() {
         std.sys.FsSys.lstat_large(path, mut st)?
     } else {
         std.sys.FsSys.lstat_native(path, mut st)?
@@ -47,15 +47,15 @@ pub fn std.sys.FsSys.lstat(path: str, mut st: std.sys.CStat) -> i32 needs { std.
 
 pub fn std.sys.FsSys.posix_fallocate(fd: i32, offset: i64, len: i64) -> i32 needs { std.sys.FsSys } {
     if std.rt.linux_ilp32() {
-        std.sys.FsSys.posix_fallocate_large(fd, offset, len)
+        std.sys.FsSys.posix_fallocate_large(fd, std.ffi.CI64.from_i64(offset), std.ffi.CI64.from_i64(len))
     } else {
         std.sys.FsSys.posix_fallocate_native(fd, std.ffi.COff.from_i64(offset), std.ffi.COff.from_i64(len))
     }
 }
 
 pub fn std.sys.FsSys.ftruncate(fd: i32, len: i64) -> i32 needs { std.sys.FsSys } fails { std.os.Errno } {
-    if std.rt.linux_ilp32() {
-        std.sys.FsSys.ftruncate_large(fd, len)?
+    if std.os.linux() && std.rt.linux_ilp32() {
+        std.sys.FsSys.ftruncate_large(fd, std.ffi.CI64.from_i64(len))?
     } else {
         std.sys.FsSys.ftruncate_native(fd, std.ffi.COff.from_i64(len))?
     }
@@ -1250,8 +1250,8 @@ pub fn std.os.copy_file_range_all(src_fd: std.os.Fd, dst_fd: std.os.Fd) -> Optio
     if !std.os.linux() { return .None }
     let raw_in = src_fd.borrow().raw_fd()
     let raw_out = dst_fd.borrow().raw_fd()
-    let off_in: i64 = 0
-    let off_out: i64 = 0
+    let off_in = std.ffi.CI64.from_i64(0)
+    let off_out = std.ffi.CI64.from_i64(0)
     let total: u64 = 0
     loop {
         let moved: Option<u64> = try {
@@ -1298,9 +1298,9 @@ priv enum SparseSpanMode {
 /// One `EINTR`-retrying Linux `copy_file_range(2)` call advancing `off_in` and `off_out`.
 priv fn copy_file_range_once(
     raw_in: i32,
-    mut off_in: i64,
+    mut off_in: std.ffi.CI64,
     raw_out: i32,
-    mut off_out: i64,
+    mut off_out: std.ffi.CI64,
     len: u64,
 ) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
     if std.os.linux() {
@@ -1370,8 +1370,8 @@ priv fn copy_sparse_span(
         while at < end {
             let rem = end - at
             let want = if rem > std.os.IO_MAX { std.os.IO_MAX } else { rem }
-            let off_in = at.to_i64()
-            let off_out = at.to_i64()
+            let off_in = std.ffi.CI64.from_i64(at.to_i64())
+            let off_out = std.ffi.CI64.from_i64(at.to_i64())
             let moved: Option<u64> = try {
                 .Some(copy_file_range_once(raw_in, mut off_in, raw_out, mut off_out, want)?)
             } catch {

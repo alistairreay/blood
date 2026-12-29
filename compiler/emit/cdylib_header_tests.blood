@@ -573,6 +573,15 @@ priv fn hdr_target_int_state(target: compiler.LlvmTarget) -> HdrEmitState {
     }
 }
 
+test "cdylib_header: exact C words keep their stdint spellings in 32-bit exports and fields" {
+    for target in [compiler.LlvmTarget.Armv7Linux, .Wasm32Unknown, .Wasm32Wasi, .X86_64Linux] {
+        assert hdr_target_int_c(target, .Exact64, true) == "int64_t"
+        assert hdr_target_int_c(target, .Exact64, false) == "uint64_t"
+        assert hdr_target_int_field_c(target, .Exact64, true, "offset")? == "int64_t"
+        assert hdr_target_int_field_c(target, .Exact64, false, "length")? == "uint64_t"
+    }
+}
+
 test "cdylib_header: std.ffi target-sized ints sit in exported @repr(C) structs where C's width is Blood's 64-bit word" {
     let span_lh = blood.link.layout_id_content(blood.Hash { a: 912u64, b: 0u64, c: 0u64, d: 2u64 })
     // LP64 (Linux/macOS): long and size_t are 8 bytes, so the Blood layout is the C layout.

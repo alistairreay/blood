@@ -403,7 +403,7 @@ priv fn st_spawn(arg: u64) -> u64 {
     let entry: u64 = std.ffi.CFn.raw(provide { StSlabTortureSym } { StSlabTortureSym.entry() })
     let attr_mem: u64 = rt_alloc_host(THREAD_ATTR_BYTES)
     assert attr_mem != 0u64
-    let tid: u64 = 0u64
+    let tid = std.ffi.CULong.from_u64(0)
     provide { ThreadSys, ThreadAttrSys } {
         let attr: ThreadPtr = thread_ptr(attr_mem)
         assert ThreadAttrSys.init(attr) == 0i32
@@ -415,7 +415,7 @@ priv fn st_spawn(arg: u64) -> u64 {
         assert rc == 0i32
     }
     rt_free_host(attr_mem)
-    tid
+    tid.to_u64()
 }
 
 @overflow(trap)

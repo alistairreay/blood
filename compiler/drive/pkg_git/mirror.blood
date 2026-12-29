@@ -37,17 +37,22 @@ priv fn pkg_git_subcommand(args: [str]) -> str {
 }
 
 priv fn pkg_git_display_url(url: str) -> str {
-    if !blood.drive_core.ascii_lower(url).starts_with("https://") {
+    if !blood.drive_core.ascii_starts_with_ignore_case(url, "https://") {
         return url.clone()
     }
-    let u = std.url.parse(url) catch {
-        std.Malformed { .. } => return "<redacted https URL>"
-    }
-    let origin = u.origin()
-    if origin == "null" || u.host == "" {
+    if url.contains("\\") {
         return "<redacted https URL>"
     }
-    "$origin${u.path}"
+    let v = std.url.parse_view(url) catch {
+        std.Malformed { .. } => return "<redacted https URL>"
+    }
+    if v.host == "" {
+        return "<redacted https URL>"
+    }
+    match v.port {
+        .Some(port) => "https://${v.host}:$port${v.path}"
+        .None => "https://${v.host}${v.path}"
+    }
 }
 
 priv fn pkg_git_io_fault(exe: str, op: str, err: std.sys.IoError) -> PkgFault {

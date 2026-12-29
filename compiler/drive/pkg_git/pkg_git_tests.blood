@@ -3723,7 +3723,19 @@ test "pkg_git clone reports timeout and I/O faults without falling back to a ful
     let secret_url = "https://alice:s3cr3t@example.invalid/org/repo.git?token=qtok#frag"
     assert pkg_git_display_url(secret_url) == url
     assert pkg_git_display_url("HTTPS://alice:s3cr3t@example.invalid:8443/org/repo.git?token=qtok") == "https://example.invalid:8443/org/repo.git"
-    assert pkg_git_display_url("https://alice:s3cr3t@[::1") == "<redacted https URL>"
+    assert pkg_git_display_url("https://alice:s3cr3t@[::1]:8443/org/repo.git") == "https://[::1]:8443/org/repo.git"
+    assert pkg_git_display_url("https://alice:s3cr3t@example.invalid:/org/repo.git") == url
+    for bad in [
+        "https://alice:s3cr3t@[::1",
+        "https:///org/repo.git",
+        "https://DOMAIN\\alice:s3cr3t@example.invalid/org/repo.git",
+        "https://alice:\\s3cr3t@example.invalid/org/repo.git",
+        "https://alice:1234\\s3cr3t@example.invalid/org/repo.git",
+        "https://alice:p@ss@example.invalid/org/repo.git",
+        "https://alice:p\tss@example.invalid/org/repo.git",
+    ] {
+        assert pkg_git_display_url(bad) == "<redacted https URL>"
+    }
     assert pkg_git_display_url("file:///tmp/repo.git") == "file:///tmp/repo.git"
     assert pkg_git_display_url("/tmp/repo.git") == "/tmp/repo.git"
     provide { std.os.Libc, std.sys.SystemFs } {

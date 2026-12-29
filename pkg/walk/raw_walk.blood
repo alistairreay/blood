@@ -521,15 +521,19 @@ priv fn raw_load_root_ignores_into(
     global_ig.set_fold(case_mode)
     let canon: std.bytes.Bytes = resolve_raw_dir(dir)
     let ancestors: Vec<RawAncestor> = collect_ancestors_bytes(canon.view_of())
-    let anc_git: Option<(u64, std.sys.FileKind)> = .None
-    if (local_git is .None) && !(policy is GitIgnorePolicy.Never) {
+    let anc_gits: Vec<(u64, std.sys.FileKind)> = []
+    if should_probe_ancestor_git(local_git, policy, iopts) {
+        let isolate: bool = isolates_nested_git(policy)
         for i in 0..ancestors.len() {
             let probe: std.bytes.Bytes = join_path_bytes(ancestors[i].dir.view_of(), b".git")
-            let res: Option<std.sys.FileKind> = try { Option.Some { value: raw_stat_at(probe.view_of(), false)?.kind } } catch { std.sys.IoError { .. } => Option.None }
-            if res is .Some(kind) { anc_git = Option.Some { value: (i, kind) }; break }
+            let res: Option<std.sys.FileKind> = try { .Some(raw_stat_at(probe.view_of(), false)?.kind) } catch { std.sys.IoError => .None }
+            if res is .Some(kind) {
+                anc_gits.push((i, kind))
+                if isolate { break }
+            }
         }
     }
-    let (is_repo, jobs) = plan_root_ignores(dir, ancestors, local_git, anc_git, policy, tool, iopts)
+    let (is_repo, jobs) = plan_root_ignores(dir, ancestors, local_git, anc_gits.view_of(), policy, tool, iopts)
     let quiet_dir: bool = tool_quiet_dir(tool)
     repo = is_repo
     if (repo || (eager_global && !(policy is GitIgnorePolicy.Never))) && !iopts.no_ignore_global {

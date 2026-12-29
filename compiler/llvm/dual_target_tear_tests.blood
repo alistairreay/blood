@@ -57,7 +57,7 @@ priv fn dt_err_sig() -> CSignature { CSignature { symbol: "dt_err", kind: FfiKin
 
 /// A non-nullable handle out-parameter (whose `NULL` traps), a C string, a 16-byte record by value and a
 /// scalar out-parameter: the shapes the out-parameter slot bug (af5cd5eb0) mixed.
-priv fn dt_take_sig() -> CSignature { CSignature { symbol: "dt_take", kind: FfiKind.Plain, params: [CParam.HandlePtr { nullable: false }, CParam.CStr, CParam.StructVal { def: 3 }, CParam.ScalarPtr { scalar: BirScalar.U64, nullable: false }], ret: CRet.Void, errno: false, variadic_from: Option.None, callbacks: [] } }
+priv fn dt_take_sig() -> CSignature { CSignature { symbol: "dt_take", kind: FfiKind.Plain, params: [CParam.HandlePtr { nullable: false }, CParam.CStr, CParam.StructVal { def: 3 }, CParam.TargetIntPtr { kind: .Exact64, signed: false }], ret: CRet.Void, errno: false, variadic_from: Option.None, callbacks: [] } }
 
 /// Def 0 calls every shape above in one unit: the handle out-parameter with its C string and record, a
 /// nullable handle, a 16-byte and a 40-byte record result, and an errno-carrying integer.
@@ -656,7 +656,9 @@ priv fn dt_verify_c_abi_ext_target(cc: str, dir: str, m: BirModule, f_exp: BirFu
     let tramp = ""
     trampoline_ir(mut tramp, m, mut memo_cb, mut traps_cb, t, unit_flags(), 2, cb_spec)?
     assert tramp.contains("define internal $i8_ret @__blood_cb_")
-    assert tramp.contains("($in_i8_par %p0, $in_u8_par %p1, $in_i16_par %p2, $in_u16_par %p3, $in_u8_par %p4, $in_u8_par %p5, ptr %p6)")
+    // ARMv7 preserves the callback's bool as i1, distinct from the preceding u8 enum.
+    let cb_bool = if t is .Armv7Linux { in_b_par } else { in_u8_par }
+    assert tramp.contains("($in_i8_par %p0, $in_u8_par %p1, $in_i16_par %p2, $in_u16_par %p3, $in_u8_par %p4, $cb_bool %p5, ptr %p6)")
 
     // 5. Objective-C block invoke helper (@__blood_blk_invoke_*) — 64-bit targets only.
     let memo_blk = emit_memo(m)
@@ -707,7 +709,7 @@ test "all 10 TARGET_PROFILES match clang C ABI narrow integer, enum tag, and boo
             CParam.Int { scalar: BirScalar.I16 },
             CParam.Int { scalar: BirScalar.U16 },
             CParam.Int { scalar: BirScalar.I32 },
-            CParam.Int { scalar: BirScalar.U64 },
+            CParam.TargetInt { kind: .Exact64, signed: false },
         ],
         ret: CRet.Int { scalar: BirScalar.I8 }, errno: false, variadic_from: Option.None, callbacks: [],
     }

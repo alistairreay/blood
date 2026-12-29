@@ -226,7 +226,7 @@ test "pool worker_exit(true) flushes rt_buf caches without freeing BufCacheExt o
 
 @target(os = "linux", os = "macos")
 priv shareable extern service WorkerGuardQuery {
-    fn get(attr: ThreadPtr, mut bytes: u64) -> i32 = "pthread_attr_getguardsize";
+    fn get(attr: ThreadPtr, mut bytes: std.ffi.CSize) -> i32 = "pthread_attr_getguardsize";
 }
 
 test "worker stacks request a pthread guard of at least 64 KiB" {
@@ -239,10 +239,10 @@ test "worker stacks request a pthread guard of at least 64 KiB" {
     provide { ThreadAttrSys, WorkerGuardQuery } {
         assert ThreadAttrSys.init(attr) == 0i32
         let set = ThreadAttrSys.guard(attr, std.ffi.CSize.from_u64(WORKER_GUARD_BYTES))
-        let bytes: u64 = 0u64
+        let bytes = std.ffi.CSize.from_u64(0)
         let got = WorkerGuardQuery.get(attr, mut bytes)
         assert ThreadAttrSys.destroy(attr) == 0i32
-        assert set == 0i32 && got == 0i32 && bytes >= 65536u64
+        assert set == 0i32 && got == 0i32 && bytes.to_u64() >= 65536u64
     }
 }
 

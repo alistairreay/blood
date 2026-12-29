@@ -223,14 +223,16 @@ test "own value parity: struct ownership, repr, TargetInt, align, arity, and fie
     let r_trans = vp_push_struct1(mut sigs, tag, vp_origin(tag, sigs.len()), VpStructOpts { repr: blood.StructRepr.Transparent }, vp_u64())
     cases.push((r_trans, true))
 
-    // All 6 std.ffi target-int origins under @repr(transparent) lower to BirRepr.TargetInt -> false.
-    let ti_origins: [blood.NominalOrigin; 6] = [
+    // All std.ffi target-int origins under @repr(transparent) lower to BirRepr.TargetInt -> false.
+    let ti_origins: [blood.NominalOrigin; 8] = [
         blood.STD_FFI_CLONG_ORIGIN,
         blood.STD_FFI_CULONG_ORIGIN,
         blood.STD_FFI_CSIZE_ORIGIN,
         blood.STD_FFI_CSSIZE_ORIGIN,
         blood.STD_FFI_CNFDS_ORIGIN,
         blood.STD_FFI_COFF_ORIGIN,
+        blood.STD_FFI_CI64_ORIGIN,
+        blood.STD_FFI_CU64_ORIGIN,
     ]
     let ti_case_start = cases.len()
     for orig in ti_origins {

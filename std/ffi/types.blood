@@ -1,10 +1,11 @@
-/// Target-sized C scalars: long, unsigned long, size_t, ssize_t, nfds_t and off_t.
+/// C integer scalars with target-dependent widths and explicit int64_t and uint64_t.
 ///
 /// Each is one sealed @repr(transparent) word, and the C side takes its width from the linked
 /// target's data model rather than the machine running the compiler: long is 8 bytes under LP64
 /// (macOS, Linux), 4 under LLP64 (Win64) and ILP32 (armhf, wasm32), size_t/ssize_t are the pointer
 /// width, nfds_t is 8 bytes on LP64 Linux and 4 on armhf, Darwin and Windows, and off_t is the target's signed
-/// file-offset width (8 bytes on macOS and 64-bit Linux, 4 on armhf and Windows). Blood holds one 64-bit
+/// file-offset width (8 bytes on macOS and 64-bit Linux, 4 on armhf and Windows). CI64 and CU64
+/// always cross as 64 bits, including on ILP32. Blood holds one 64-bit
 /// word and converts explicitly, with no trap and no host query, so Sig, Check, Access and Body
 /// receipts stay 100% host-free while Emit narrows/extends each crossing for the linked target.
 namespace std.ffi;
@@ -62,3 +63,21 @@ pub struct COff { priv bits: i64 }
 
 pub fn COff.from_i64(v: i64) -> COff { COff { bits: v } }
 pub fn COff.to_i64(c: COff) -> i64 { c.bits }
+
+/// C int64_t: always a signed 64-bit integer in C on both 32-bit and 64-bit targets.
+@derive(Copy)
+@lang("c_i64")
+@repr(transparent)
+pub struct CI64 { priv bits: i64 }
+
+pub fn CI64.from_i64(v: i64) -> CI64 { CI64 { bits: v } }
+pub fn CI64.to_i64(c: CI64) -> i64 { c.bits }
+
+/// C uint64_t: always an unsigned 64-bit integer in C on both 32-bit and 64-bit targets.
+@derive(Copy)
+@lang("c_u64")
+@repr(transparent)
+pub struct CU64 { priv bits: i64 }
+
+pub fn CU64.from_u64(v: u64) -> CU64 { CU64 { bits: v.to_i64() } }
+pub fn CU64.to_u64(c: CU64) -> u64 { c.bits.to_u64() }

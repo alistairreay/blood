@@ -16,6 +16,10 @@ priv fn lang_struct(move lang: str) -> blood.Def {
 /// the codec holds stored bytes to the same rule, so a store cannot hand `rt_root_addr` a struct
 /// under a word no source could write, nor put the word on a const.
 test "a @lang trailer decodes only a known word on a fn, struct or enum, and encodes the same" {
+    for word in ["c_i64", "c_u64"] {
+        let bytes = encode(lang_struct(word.clone()))?
+        assert decode(bytes.view_of())?.lang == word
+    }
     let good = encode(lang_struct("rt_tls"))?
     let back = decode(good.view_of())?
     assert back.lang == "rt_tls" && encode(back)? == good

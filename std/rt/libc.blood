@@ -56,7 +56,7 @@ pub shareable extern service std.rt.RtSys {
     /// or -1 for an anonymous one. Used by the file mappings below and sibling `std` runtime
     /// helpers (`std/rt/` and `std/hot/rt.blood`).
     @target(os: "linux", os: "macos") priv fn mmap(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: u64) -> u64 = "mmap";
-    @target(os: "linux") priv fn mmap_large(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap64"
+    @target(os: "linux") priv fn mmap_large(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: std.ffi.CI64) -> u64 = "mmap64"
     /// `prot` protection over the `bytes` at `addr`, returning 0 on success.
     @target(os: "linux", os: "macos") priv fn mprotect(addr: u64, bytes: u64, prot: i32) -> i32 = "mprotect";
     /// Hands the `bytes` at `addr` back to the host, returning 0 on success.
@@ -145,8 +145,8 @@ pub fn std.rt.read_map_raw_at(fd: i32, offset: u64, bytes: u64) -> (u64, u64) fa
         fail std.os.Errno { code: std.os.ENOSYS }
     } else {
         provide { std.rt.RtSys } {
-            let addr: u64 = if linux_ilp32() {
-                std.rt.RtSys.mmap_large(0, bytes, std.rt.PROT_READ, std.rt.MAP_PRIVATE, fd, offset.to_i64())
+            let addr: u64 = if std.os.linux() && rt_ptr_bytes() == 4 {
+                std.rt.RtSys.mmap_large(0, bytes, std.rt.PROT_READ, std.rt.MAP_PRIVATE, fd, std.ffi.CI64.from_i64(offset.to_i64()))
             } else {
                 std.rt.RtSys.mmap(0, bytes, std.rt.PROT_READ, std.rt.MAP_PRIVATE, fd, offset)
             }

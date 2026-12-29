@@ -139,7 +139,7 @@ test "ARMv7 keeps mixed core and VFP parameters intact for backend register allo
     let sig = armhf_signature(dd)
     sig.params = [
         .Int { scalar: .I32 }, .Float { scalar: .F64 }, .Float { scalar: .F32 }, .StructVal { def: ff },
-        .Int { scalar: .I32 }, .Float { scalar: .F32 }, .Int { scalar: .U64 }, .StructVal { def: dd },
+        .Int { scalar: .I32 }, .Float { scalar: .F32 }, .TargetInt { kind: .Exact64, signed: false }, .StructVal { def: dd },
     ]
     let t = LlvmTarget.Armv7Linux
     let memo = emit_memo_for(m, t)

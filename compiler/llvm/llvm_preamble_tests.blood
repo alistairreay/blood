@@ -1295,13 +1295,13 @@ priv fn park_wake_unit_ir(triple: str) -> str fails { BodyGap, Malformed } {
     emit_fn_unit(ir_probe_unit(w, [])?)?
 }
 
-/// Plain `i64 random(void)` extern signature shared by the `nonlazybind` tests.
+/// C `long random(void)` extern signature shared by the `nonlazybind` tests.
 priv fn random_extern_sig() -> CSignature {
     CSignature {
         symbol: "random",
         kind: .Plain,
         params: [],
-        ret: .Int { scalar: .I64 },
+        ret: .TargetInt { kind: .Long, signed: true },
         errno: false,
         variadic_from: .None,
         callbacks: [],
@@ -1350,7 +1350,8 @@ test "64-bit Linux C extern declarations emit nonlazybind; other targets omit it
         let t = p.target
         let nonlazy_attr = if t is .X86_64Linux | .Aarch64Linux { " nonlazybind" } else { "" }
         let unwind_attr = c_extern_unwind_attrs(t)
-        assert decl_in(rand_sig, t)? == "declare i64 @random()${unwind_attr}${nonlazy_attr}"
+        let long_ty = if p.ptr_width is .B32 || target_is_windows(t) { "i32" } else { "i64" }
+        assert decl_in(rand_sig, t)? == "declare $long_ty @random()${unwind_attr}${nonlazy_attr}"
         assert decl_in(pid_sig, t)? == "declare i32 @getpid() nounwind${nonlazy_attr}"
         if p.ptr_width is .B64 {
             assert decl_in(len_sig, t)?

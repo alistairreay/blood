@@ -162,7 +162,8 @@ test runner replays only tests whose signature takes `(seed: u64)` (plus optiona
 `mut t: std.Tape`) with a token matching the exact test root name. Pass an in-process token back via
 `replay:` or `regress:` in `TrialOptions`, `LinearOptions.replay`, `verify.replay_simulate`, or
 `Spec.replay_trace`. Empty-suite and drifted tokens are omitted; `trial_seed` and `campaign_seed`
-are printed separately.
+are printed separately on fresh runs, and `campaign_seed` is omitted on `bt1_` replays because the
+token encodes only `trial_seed`.
 
 ## Allocation contract & caching
 

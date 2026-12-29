@@ -189,6 +189,14 @@ priv enum TapeProtocol {
     History,
 }
 
+/// Whether a `TapeWitness` came from a fresh run or from strictly replaying a `bt1_` token (which
+/// records only the trial seed, never a campaign seed).
+@derive(Copy)
+priv enum TapeSource {
+    Fresh,
+    Replay,
+}
+
 /// How far a tape witness shrunk and whether shrinking stopped early (either because its replay
 /// budget ran out or because a shrink replay aborted on an internal tape error).
 @derive(Copy, Eq)
@@ -209,6 +217,8 @@ pub enum RenderedInput {
 /// `campaign_seed`, 0-based `attempt` index, prior `rejected_before` count, shrunk `draws`,
 /// optional `bt1_` replay `token`, and optional step count) or a campaign-end failure with no
 /// single-trial witness (carrying the campaign base `seed` and total `attempted` trials).
+/// On strict `bt1_` replays the token encodes only `trial_seed`, so `campaign_seed` repeats
+/// `trial_seed` and formatters omit `campaign_seed`.
 @derive(Eq)
 pub enum WitnessOrigin {
     Trial {
@@ -231,9 +241,10 @@ pub struct TapeWitness {
     pub masked: u64,
     pub rendered: Option<RenderedInput> = .None,
     priv protocol: TapeProtocol,
+    priv source: TapeSource,
 }
 
-/// Builds a `TapeWitness` tagged with `protocol`. Shared across `verify` drivers.
+/// Builds a fresh-run `TapeWitness` tagged with `protocol`. Shared across `verify` drivers.
 priv fn make_tape_witness(
     move origin: WitnessOrigin,
     shrink: ShrinkReport,
@@ -241,7 +252,44 @@ priv fn make_tape_witness(
     move rendered: Option<RenderedInput>,
     protocol: TapeProtocol,
 ) -> TapeWitness {
-    TapeWitness { origin, shrink, masked, rendered, protocol }
+    TapeWitness { origin, shrink, masked, rendered, protocol, source: .Fresh }
+}
+
+/// Builds a `TapeWitness` for a strict `bt1_` replay, whose token carries only `trial_seed`.
+priv fn make_replay_tape_witness(
+    attempt: u64,
+    trial_seed: u64,
+    move draws: Vec<u64>,
+    move token: Option<str>,
+    steps: Option<u64>,
+    move rendered: Option<RenderedInput>,
+    protocol: TapeProtocol,
+) -> TapeWitness {
+    let draws_len = draws.len()
+    // `campaign_seed` is a public `u64`; `source: .Replay` tells formatters to omit it.
+    let origin: WitnessOrigin = .Trial {
+        attempt, trial_seed, campaign_seed: trial_seed, rejected_before: 0, draws, token, steps,
+    }
+    let shrink = ShrinkReport {
+        draws_before: draws_len, draws_after: draws_len, replays: 0, stopped: false,
+    }
+    TapeWitness { origin, shrink, masked: 0, rendered, protocol, source: .Replay }
+}
+
+/// Returns `campaign_seed` on a fresh run, or `.None` on a strict `bt1_` replay.
+priv fn trial_campaign_seed(source: TapeSource, campaign_seed: u64) -> Option<u64> {
+    match source {
+        .Fresh => .Some(campaign_seed),
+        .Replay => .None,
+    }
+}
+
+/// Formats a trial's seed metadata, omitting `campaign_seed` when unknown (such as on replay).
+priv fn format_trial_seeds(trial_seed: u64, campaign_seed: Option<u64>) -> str {
+    match campaign_seed {
+        .Some(cs) => "trial_seed ${trial_seed}, campaign_seed ${cs}",
+        .None => "trial_seed ${trial_seed}",
+    }
 }
 
 /// Encodes a `bt1_` replay token when `suite` is non-empty, or `.None` when empty.

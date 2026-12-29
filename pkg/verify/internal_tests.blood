@@ -1,5 +1,6 @@
 /// White-box unit tests for `priv` helpers inside `namespace verify` (`stamp`, `make_tape_witness`,
-/// `TapeProtocol`, `replay_token_opt`, `strict_replay_*`, `cursor_best_draws`, `Lasso`,
+/// `make_replay_tape_witness`, `TapeProtocol`, `TapeSource`, `replay_token_opt`,
+/// `strict_replay_*`, `cursor_best_draws`, `Lasso`,
 /// `replay`, `history_judge_of`, `trial_*`, `model_judge_of`, `step_count_of`, and `memo_*`).
 /// Excluded from the production `verify` batch by `pkg/verify/package.blood`.
 namespace verify
@@ -132,6 +133,52 @@ test "internal synthetic TapeWitness formatting handles Custom, CampaignEnd, sta
     )
     let drift_txt: str = sp.format_tape("probe_suite", Proof<StepFrame>.Violated { id, detail: "hit two", witness: Witness<StepFrame>.Tape { witness: drift_tw }, secondary: [] }, .Some(4u64))
     assert drift_txt.contains("token error:") && !drift_txt.contains("replay token:") && !drift_txt.contains("blood test --replay")
+
+    // Replay witnesses keep metadata and omit campaign_seed across format_tape branches.
+    let rep_id = FailureId.in_suite("probe_suite", "probe", .Custom("reached_two"))
+    let rep_tw = make_replay_tape_witness(
+        3, 107, [2, 0, 0], .Some(ok_tok.clone()), .Some(2), .None, .ModelJudge,
+    )
+    assert rep_tw.origin == .Trial {
+        attempt: 3, trial_seed: 107, campaign_seed: 107, rejected_before: 0,
+        draws: [2, 0, 0], token: .Some(ok_tok.clone()), steps: .Some(2),
+    }
+    assert rep_tw.shrink == ShrinkReport {
+        draws_before: 3, draws_after: 3, replays: 0, stopped: false,
+    }
+    assert rep_tw.masked == 0
+    assert rep_tw.rendered is .None
+    let rep_proof: Proof<StepFrame> = .Violated {
+        id: rep_id.clone(), detail: "hit two",
+        witness: .Tape { witness: rep_tw.clone() }, secondary: [],
+    }
+    let rep_match = sp.format_tape("probe_suite", rep_proof.clone(), .Some(4))
+    assert rep_match.starts_with("TRACE probe_suite (trial_seed 107, 2 planned steps)\n")
+    assert !rep_match.contains("campaign_seed")
+    let diff_proof: Proof<StepFrame> = .Violated {
+        id: FailureId.in_suite("probe_suite", "probe", .Custom("other")),
+        detail: "other", witness: .Tape { witness: rep_tw }, secondary: [],
+    }
+    let rep_diff = sp.format_tape("probe_suite", diff_proof, .Some(4))
+    assert rep_diff.contains("(trial_seed 107; replay reproduced a different failure:")
+    assert !rep_diff.contains("campaign_seed")
+    let ok_sp = spec<IntProbeModel, IntProbeState, IntProbeAct>(
+        IntProbeModel { fail_at_two: false },
+    )
+    let rep_pass = ok_sp.format_tape("probe_suite", rep_proof, .Some(4))
+    assert rep_pass.contains("(trial_seed 107; witness did not reproduce")
+    assert !rep_pass.contains("campaign_seed")
+    let bad_tok = std.tape.replay_token("probe_suite", 107, [9])
+    let bad_tw = make_replay_tape_witness(0, 107, [9], .Some(bad_tok), .None, .None, .ModelJudge)
+    let bad_proof: Proof<StepFrame> = .Violated {
+        id: rep_id, detail: "hit two", witness: .Tape { witness: bad_tw }, secondary: [],
+    }
+    let rep_drift = sp.format_tape("probe_suite", bad_proof, .Some(4))
+    assert rep_drift.contains("  (trial_seed 107)\n  token error:")
+    assert !rep_drift.contains("campaign_seed")
+    // Equal trial_seed and campaign_seed on a fresh witness still prints both labels.
+    let assert .Some(eq_msg) = proof_ok_error(trial_proof_with_token<()>("", .Custom))
+    assert eq_msg.ends_with(" (trial_seed 1, campaign_seed 1)")
 
     // CampaignEnd and non-reproducing ModelJudge tapes preserve FAIL.
     let sound = verify.tests.BreakerSpec { mode: verify.tests.BreakerMode.Sound }

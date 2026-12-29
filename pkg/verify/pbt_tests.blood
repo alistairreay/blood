@@ -707,6 +707,135 @@ test "Proof.assert_ok accepts Proved and Sampled and rejects Violated, Unknown, 
     }
 }
 
+priv fn assert_replay_seed_only(
+    proof: Proof<()>,
+    trial_seed: u64,
+    token: str,
+) needs { std.test.Asserts } {
+    let assert .Some(msg) = proof_ok_error(proof)
+    assert msg.ends_with(" (trial_seed ${trial_seed})\n  replay token: ${token}\n")
+    assert !msg.contains("campaign_seed")
+}
+
+test "property replay and regress omit campaign_seed while fresh runs keep it" {
+    let fresh = check(name: "seed_lbl", seed: 7, trials: 64, shrink_replays: 64) { mut t =>
+        t.uint_span(0, 100) < 50
+    }
+    let assert .Violated { witness: .Tape { witness: fw }, .. } = fresh
+    let assert .Trial { attempt, trial_seed, token: .Some(tok), .. } = fw.origin
+    assert trial_seed == derive_trial_seed(7, attempt)
+    assert trial_seed != 7
+    let assert .Some(fresh_msg) = proof_ok_error(fresh)
+    let want_fresh = " (trial_seed ${trial_seed}, campaign_seed 7)\n  replay token: ${tok}\n"
+    assert fresh_msg.ends_with(want_fresh)
+
+    let replayed = check(replay: tok.clone()) { mut t => t.uint_span(0, 100) < 50 }
+    assert_replay_seed_only(replayed, trial_seed, tok)
+    // Structural cloning preserves the private replay source tag.
+    let cloned = replayed.clone()
+    assert_replay_seed_only(cloned, trial_seed, tok)
+
+    // An explicit options.seed must not be attributed to a replayed bt1_ token.
+    let replayed_seeded = check(seed: 99, replay: tok.clone()) { mut t =>
+        t.uint_span(0, 100) < 50
+    }
+    assert_replay_seed_only(replayed_seeded, trial_seed, tok)
+
+    let empty_tok = std.tape.replay_token("", 19, [9])
+    let empty_rep = check(seed: 99, replay: empty_tok) { mut t => t.uint_span(0, 10) < 5 }
+    let assert .Some(empty_msg) = proof_ok_error(empty_rep)
+    assert empty_msg.ends_with(" (trial_seed 19)")
+    assert !empty_msg.contains("campaign_seed")
+    assert !empty_msg.contains("replay token:")
+
+    let ok_tok = std.tape.replay_token("seed_lbl", 12, [3])
+    let reg_fail = check(seed: 99, trials: 8, regress: [ok_tok.clone(), tok.clone()]) { mut t =>
+        t.uint_span(0, 100) < 50
+    }
+    let assert .Some(reg_msg) = proof_ok_error(reg_fail)
+    assert reg_msg.contains("failed on regress[1]:")
+    assert_replay_seed_only(reg_fail, trial_seed, tok)
+
+    // Once regress tokens pass, a later fresh failure still reports its campaign_seed.
+    let after_reg = check(
+        name: "seed_lbl", seed: 7, trials: 64, regress: [ok_tok.clone()],
+    ) { mut t => t.uint_span(0, 100) < 50 }
+    let assert .Some(after_msg) = proof_ok_error(after_reg)
+    assert after_msg.contains(" (trial_seed ${trial_seed}, campaign_seed 7)\n")
+
+    let passed = check(replay: ok_tok) { mut t => t.uint_span(0, 100) < 50 }
+    assert proof_ok_error(passed) is .None
+    let drifted = check(replay: std.tape.replay_token("seed_lbl", 12, [999])) { mut t =>
+        t.uint_span(0, 100) < 50
+    }
+    let assert .Some(drift_msg) = proof_ok_error(drifted)
+    assert drift_msg.contains("unknown (drifted replay):")
+    assert !drift_msg.contains("campaign_seed")
+
+    let sp = spec<verify.tests.BreakerSpec, verify.tests.BreakerMachine, verify.tests.BreakerAct>(
+        verify.tests.BreakerSpec { mode: .Sound },
+    )
+    let rep_fmt = sp.format_tape("seed_lbl", replayed, .None)
+    assert rep_fmt.contains("(trial_seed ${trial_seed}; tape uses custom protocol;")
+    assert !rep_fmt.contains("campaign_seed")
+    let empty_fmt = sp.format_tape("seed_lbl", empty_rep, .None)
+    assert empty_fmt.contains("(trial_seed 19; no replay token recorded)")
+    assert !empty_fmt.contains("campaign_seed")
+}
+
+priv fn run_seed_label_compare(options: TrialOptions) -> Proof<()> {
+    check_compare<u64, u64>(
+        options,
+        { mut t => t.uint_span(0, 100) },
+        { x => if x >= 50 { x + 1 } else { x } },
+        { x => x },
+    )
+}
+
+test "compare replay and regress omit campaign_seed while fresh runs keep it" {
+    let fresh = run_seed_label_compare(.{ name: "cmp_lbl", seed: 11, trials: 64 })
+    let assert .Violated { witness: .Tape { witness: fw }, .. } = fresh
+    let assert .Trial { attempt, trial_seed, token: .Some(tok), .. } = fw.origin
+    assert trial_seed == derive_trial_seed(11, attempt)
+    assert trial_seed != 11
+    let assert .Some(fresh_msg) = proof_ok_error(fresh)
+    let want_fresh = " (trial_seed ${trial_seed}, campaign_seed 11)\n  replay token: ${tok}\n"
+    assert fresh_msg.ends_with(want_fresh)
+
+    let replayed = run_seed_label_compare(.{ seed: 99, replay: tok.clone() })
+    assert_replay_seed_only(replayed, trial_seed, tok)
+    let reg_fail = run_seed_label_compare(.{ seed: 99, trials: 4, regress: [tok.clone()] })
+    assert_replay_seed_only(reg_fail, trial_seed, tok)
+
+    let sp = spec<verify.tests.BreakerSpec, verify.tests.BreakerMachine, verify.tests.BreakerAct>(
+        verify.tests.BreakerSpec { mode: .Sound },
+    )
+    let rep_fmt = sp.format_tape("cmp_lbl", replayed, .None)
+    assert rep_fmt.contains("(trial_seed ${trial_seed}; tape uses compare protocol;")
+    assert !rep_fmt.contains("campaign_seed")
+}
+
+test "fresh campaign and simulate witnesses keep campaign_seed 0" {
+    let zero_ts = derive_trial_seed(0, 0)
+    let zero_opts = CampaignOptions { seed: 0, trials: 1, shrink_replays: 0 }
+    let zero_camp = campaign("zero_camp", zero_opts.clone(), UniqueSeedJudge {})
+    let assert .Some(camp_msg) = proof_ok_error(zero_camp)
+    assert camp_msg.contains(" (trial_seed ${zero_ts}, campaign_seed 0)\n")
+
+    let zero_sim = simulate("zero_sim", zero_opts.clone()) { mut _t, mut _rt =>
+        Check.fail("sim", .Custom("boom"), "boom")
+    }
+    let assert .Some(sim_msg) = proof_ok_error(zero_sim)
+    assert sim_msg.contains(" (trial_seed ${zero_ts}, campaign_seed 0)\n")
+
+    let zero_end = simulate("zero_end", zero_opts) { mut _t, mut rt =>
+        let _ = rt.sometimes("hit", false)
+        .Pass
+    }
+    let assert .Some(end_msg) = proof_ok_error(zero_end)
+    assert end_msg.ends_with(" (campaign_seed 0, 1 attempted)")
+}
+
 @derive(Copy)
 priv struct UniqueSeedJudge {}
 

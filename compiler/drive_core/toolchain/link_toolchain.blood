@@ -288,6 +288,10 @@ priv fn cc_override_program() -> Option<str> needs { std.os.Libc } {
 /// `/usr/bin/clang` on POSIX when `PATH` is empty.
 pub fn cc_program() -> str needs { std.os.Libc } {
     if cc_override_program() is .Some(value) { return value }
+    cc_default_program()
+}
+
+priv fn cc_default_program() -> str needs { std.os.Libc } {
     let path = env_text("PATH")
     if std.os.target() is .Windows {
         if link_on_path_style(path, "clang", PathStyle.Windows) is .Some(value) { return value }
@@ -308,6 +312,10 @@ pub fn cc_program() -> str needs { std.os.Libc } {
 /// WebAssembly targets, delegates to [[cc_wasm_windows_for]]; otherwise `cc_program()`.
 pub fn cc_program_for(target: Target) -> str needs { std.os.Libc } {
     if cc_override_program() is .Some(value) { return value }
+    cc_default_program_for(target)
+}
+
+priv fn cc_default_program_for(target: Target) -> str needs { std.os.Libc } {
     if target.is_android() {
         if android_ndk_clang() is Option.Some(p) { return p }
     }
@@ -329,7 +337,60 @@ pub fn cc_program_for(target: Target) -> str needs { std.os.Libc } {
             if newest_versioned_clang(path) is .Some(value) { return value }
         }
     }
-    cc_program()
+    cc_default_program()
+}
+
+/// The driver's architecture token, including GCC triples with no vendor and a
+/// generic ARM or Thumb prefix. These are probe answers, not Blood target names.
+priv fn cc_driver_arch(head: str) -> Option<compiler.TargetArch> {
+    match head {
+        "x86_64" | "amd64" => .Some(.X86_64),
+        "arm64" | "aarch64" => .Some(.Aarch64),
+        "wasm32" => .Some(.Wasm32),
+        _ if head == "arm" || head.starts_with("armv") || head.starts_with("thumb") => .Some(.Armv7),
+        _ => .None,
+    }
+}
+
+priv fn cc_driver_os(parts: Vec<str>) -> Option<compiler.TargetOsKind> {
+    for part in parts {
+        if part.starts_with("android") { return .Some(.Android) }
+        if part == "windows" || part == "mingw32" { return .Some(.Windows) }
+        if part.starts_with("darwin") || part.starts_with("macos") { return .Some(.MacOs) }
+        if part.starts_with("wasi") { return .Some(.Wasi) }
+    }
+    if parts.contains("linux") { return .Some(.Linux) }
+    .None
+}
+
+/// A cross wrapper may delegate probes to host Clang while changing every compile.
+priv fn cc_host_name_ok(program: str, target: Target) -> bool {
+    let parts = win_native_basename_stem(program).split("-")
+    if parts.len() < 2 { return true }
+    let .Some(arch) = cc_driver_arch(parts[0]) else { return true }
+    arch == target.arch() && (cc_driver_os(parts) ?? target.os()) == target.os()
+}
+
+priv fn cc_host_machine_ok(machine: str, target: Target) -> bool {
+    for i in 0..machine.len() {
+        if machine.byte(i) <= ' ' { return false }
+    }
+    let parts = ascii_lower(machine).split("-")
+    parts.len() >= 2 && cc_driver_arch(parts[0]) == .Some(target.arch())
+        && cc_driver_os(parts) == .Some(target.os())
+}
+
+/// Host std-store artifacts must run on the host even when BLOOD_CC selects
+/// a cross driver for the application. Check the version banner directly so
+/// release wrappers with names such as b2cc can still identify as Clang.
+pub fn cc_host_program_for(target: Target) -> str needs { std.os.Libc } {
+    if cc_override_program() is .Some(ov) && cc_host_name_ok(ov, target)
+        && probe_clang_dumpmachine_cached(toolchain_cache_dir(), ov, CLANG_PROBE_TIMEOUT_NS) is .Some(machine)
+        && cc_host_machine_ok(machine, target)
+        && probe_clang_version_info(ov).0 is .Some(_) {
+        return ov
+    }
+    cc_default_program_for(target)
 }
 
 /// How [[highest_versioned_clang_in_dirs]] verifies each candidate `clang-NN` executable.

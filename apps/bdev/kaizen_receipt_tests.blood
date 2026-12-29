@@ -2405,6 +2405,50 @@ test "kz_check_leaks fails closed on git-common-dir failure and non-NotFound pri
         let leaks_only: KaizenFlags = KaizenFlags { strict: false, warn_only: false, leaks_only: true }
         assert provide { KzFcGitProcess(1u64) } { kaizen_run("/repo", leaks_only) } == 2u8
         assert provide { KzFcGitProcess(0u64), KzFcDenyReadFs("kaizen-private-leaks") } { kaizen_run("/repo", leaks_only) } == 2u8
+        let t_ls: KaizenTally = kaizen_tally()
+        assert provide { KzFcGitProcess(5u64) } { kz_check_leaks(mut t_ls, "/repo") } is .None
+    }
+}
+
+test "kz_check_leaks scans apps/*/CHANGELOG.md with release_text_leaks" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sim.SimEnvStore, std.sim.SimSysEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bdev-cl-leak")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        kr_git(root, ["init", "-q", "--object-format=sha1", "--template="])
+        std.sys.Fs.make_dir_all("${root}/apps/demo")?
+        std.sys.Fs.make_dir_all("${root}/apps/ignored")?
+        let pub_repo: str = "${"anoma"}${"lyco/"}${"blo"}${"od"}"
+        let priv_repo: str = "${"anoma"}${"lyco/"}${"blo"}${"od-private"}"
+        let home_up: str = "${"/HO"}${"ME"}/alice/work"
+        std.sys.Fs.write("${root}/.gitignore", std.bytes.of_str("apps/ignored/\n"))?
+        std.sys.Fs.write("${root}/apps/ignored/CHANGELOG.md", std.bytes.of_str("https://github.com/${priv_repo}\n"))?
+        std.sys.Fs.write("${root}/apps/demo/CHANGELOG.md", std.bytes.of_str("# demo\nhttps://github.com/${pub_repo}/releases\n"))?
+        let t_ok: KaizenTally = kaizen_tally()
+        assert kz_check_leaks(mut t_ok, root) is .Some(_)
+        assert t_ok.failed == 0u64
+
+        // Untracked changelog with a non-allowlisted repo and mixed-case home path fails Check #1.
+        std.sys.Fs.write("${root}/apps/demo/CHANGELOG.md", std.bytes.of_str("# demo\nsee https://github.com/${priv_repo}\nfrom ${home_up}\n"))?
+        let t_bad: KaizenTally = kaizen_tally()
+        assert kz_check_leaks(mut t_bad, root) is .Some(_)
+        assert t_bad.failed == 1u64
+        assert t_bad.out.contains("apps/demo/CHANGELOG.md:2:") && t_bad.out.contains("apps/demo/CHANGELOG.md:3:")
+
+        // Unreadable changelog fails closed (.None -> exit 2).
+        let t_den: KaizenTally = kaizen_tally()
+        assert provide { KzFcDenyReadFs("CHANGELOG.md") } { kz_check_leaks(mut t_den, root) } is .None
+        assert t_den.out.contains("cannot read apps/demo/CHANGELOG.md")
+
+        // Non-regular (symlinked) changelog fails closed as a finding.
+        if !std.os.windows() {
+            std.sys.Fs.write("${root}/apps/demo/real.md", std.bytes.of_str("# ok\n"))?
+            std.sys.Fs.remove("${root}/apps/demo/CHANGELOG.md")?
+            std.sys.Fs.symlink("${root}/apps/demo/real.md", "${root}/apps/demo/CHANGELOG.md")?
+            let t_sym: KaizenTally = kaizen_tally()
+            assert kz_check_leaks(mut t_sym, root) is .Some(_)
+            assert t_sym.failed == 1u64 && t_sym.out.contains("apps/demo/CHANGELOG.md: not a regular file")
+        }
     }
 }
 

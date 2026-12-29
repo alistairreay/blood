@@ -591,12 +591,65 @@ priv fn kz_check_leaks(mut t: KaizenTally, root: str) -> Option<()> needs { std.
     let prose: Vec<str> = ["grep", "--untracked", "-nI", "-F", "-e", "/Users/", "-e", "/home/", "--"]
     for p in KAIZEN_PROSE_PATHS { prose.push(p.clone()) }
     for l in kz_grep(root, prose.view_of())? { leaks.push(l.clone()) }
+    kz_scan_app_changelogs(mut t, root, mut leaks)?
     if leaks.len() > 0u64 {
         kz_fail(mut t, "private host/path leak (${leaks.len()} line(s))")
         kz_show(mut t, leaks.view_of(), 20u64)
         t.out.push("  fix: delete the machine-local host, home path, tailnet name or internal tooling reference; a fixture belongs in a scratch file outside the repo\n")
     } else {
         kz_ok(mut t, "no private host/path leaks")
+    }
+    .Some(())
+}
+
+/// Scans tracked and non-ignored untracked `apps/*/CHANGELOG.md` files through the shared
+/// [[release_text_leaks]] scanner (non-allowlisted org repos, case-insensitive home paths, and
+/// tailnet names). Returns `.None` (exit 2) when `git ls-files` fails, a path contains `U+FFFD`,
+/// or a changelog cannot be statted or read.
+priv fn kz_scan_app_changelogs(mut t: KaizenTally, root: str, mut leaks: Vec<str>) -> Option<()> needs { std.sys.Fs, std.sys.Process } {
+    let listed: KaizenRun = kaizen_git(
+        ["-c", "core.quotepath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/*/CHANGELOG.md"],
+        root,
+    )
+    if listed.code != 0u64 { return .None }
+    let paths: Vec<str> = []
+    for f in kz_split_nul(listed.stdout) {
+        if f.starts_with("apps/") && f.ends_with("/CHANGELOG.md") && !paths.contains(f) {
+            paths.push(f.clone())
+        }
+    }
+    paths.sort()
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    for f in paths {
+        if dg_has_replacement(f) {
+            t.out.push("kaizen-check: Check #1 cannot safely scan path containing U+FFFD (possible non-UTF-8 filename): ${bdev_escape_path(f)}\n")
+            return .None
+        }
+        let full: str = std.path.join_in(flavor, root, f)
+        match kz_lstat(full) {
+            .Ok(.None) => continue,
+            .Ok(.Some(st)) => {
+                if st.kind != std.sys.FileKind.File {
+                    leaks.push("${bdev_escape_path(f)}: not a regular file")
+                    continue
+                }
+            },
+            .Err(kind) => {
+                t.out.push("kaizen-check: Check #1 cannot stat ${bdev_escape_path(f)} (${kind})\n")
+                return .None
+            },
+        }
+        let text: str = match kz_read_optional(full) {
+            .Ok(.Some(s)) => s,
+            .Ok(.None) => continue,
+            .Err(kind) => {
+                t.out.push("kaizen-check: Check #1 cannot read ${bdev_escape_path(f)} (${kind})\n")
+                return .None
+            },
+        }
+        for hit in release_text_leaks(f, text) {
+            if !leaks.contains(hit) { leaks.push(hit.clone()) }
+        }
     }
     .Some(())
 }

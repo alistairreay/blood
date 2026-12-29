@@ -112,8 +112,8 @@ test "seek_layout fails Corrupt instead of trapping on a Ticket past a shrunken 
     }
 }
 
-priv fn count_private_frames(pool: BufferPool) -> u64 {
-    let n = 0u64
+priv fn count_private_frames(pool: BufferPool) -> u32 {
+    let n = 0u32
     for i in 0..pool.frames.len() {
         if pool.frames[i] is .Some(f) && f.tag.version is .Private { n += 1 }
     }

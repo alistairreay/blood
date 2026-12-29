@@ -329,13 +329,15 @@ pub const STD_FFI_CSIZE_ORIGIN: NominalOrigin = NominalOrigin { a: 0xbc51cb47494
 pub const STD_FFI_CSSIZE_ORIGIN: NominalOrigin = NominalOrigin { a: 0xb5e5be1a4b05d55a, b: 0x868118d4c0c2ff31 }
 pub const STD_FFI_CNFDS_ORIGIN: NominalOrigin = NominalOrigin { a: 0x836fd901943001b3, b: 0x4860eb569453a9d2 }
 pub const STD_FFI_COFF_ORIGIN: NominalOrigin = NominalOrigin { a: 0x6cbf13142533abad, b: 0x60fd241e37bd8f13 }
+pub const STD_FFI_CI64_ORIGIN: NominalOrigin = NominalOrigin { a: 0x8ae06d839b1bcb2e, b: 0x48aa4f0ee8d0751d }
+pub const STD_FFI_CU64_ORIGIN: NominalOrigin = NominalOrigin { a: 0x298cc1371e7d95e4, b: 0x4a28cb4baab4ed3d }
 
-/// Whether `origin` names one of the six target-width `std.ffi` integers (`CLong` .. `COff`),
-/// which lower to `BirRepr.TargetInt` rather than `BirRepr.Transparent`.
+/// Whether this sealed `std.ffi` integer lowers to `BirRepr.TargetInt` with an explicit C width.
 pub fn is_foreign_target_int_origin(origin: NominalOrigin) -> bool {
     origin == STD_FFI_CLONG_ORIGIN || origin == STD_FFI_CULONG_ORIGIN
         || origin == STD_FFI_CSIZE_ORIGIN || origin == STD_FFI_CSSIZE_ORIGIN
         || origin == STD_FFI_CNFDS_ORIGIN || origin == STD_FFI_COFF_ORIGIN
+        || origin == STD_FFI_CI64_ORIGIN || origin == STD_FFI_CU64_ORIGIN
 }
 pub const STD_PERF_INST_COUNTER_ORIGIN: NominalOrigin = NominalOrigin { a: 0x12d3078027afc1f4, b: 0x244dba0f5be9488e }
 pub const OBJC_CLASS_ORIGIN: NominalOrigin = NominalOrigin { a: 0x3036378afffedd45, b: 0x3b4dead337126ec1 }
@@ -616,9 +618,9 @@ pub enum SigNode {
 pub enum SigConstValue { Unread, Bits { bits: u64 } }
 
 /// The words `@lang` names: each a std item the compiler finds by the word, not by its path.
-pub const LANG_ITEMS: [str; 9] = [
+pub const LANG_ITEMS: [str; 11] = [
     "rt_root", "rt_tls", "scope_unwind",
-    "c_long", "c_ulong", "c_size", "c_ssize", "c_nfds", "c_off",
+    "c_long", "c_ulong", "c_size", "c_ssize", "c_nfds", "c_off", "c_i64", "c_u64",
 ]
 
 /// Whether `word` is one of `LANG_ITEMS`.

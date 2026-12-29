@@ -428,6 +428,7 @@ priv fn push_layout_repr(mut out: buf<u8>, repr: BirRepr, align: u32, fields: Ve
                 CTargetIntKind.Size => "z"
                 CTargetIntKind.Nfds => "n"
                 CTargetIntKind.Off => "o"
+                CTargetIntKind.Exact64 => "q"
             })
         }
     }

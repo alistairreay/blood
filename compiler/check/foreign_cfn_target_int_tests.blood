@@ -162,3 +162,20 @@ test "foreign: nested CFn target-int walk keeps cross-arena nested ints, bare fn
         assert fo_refused_in(env, fo_op("bad_nested_cfn", [fo_view(idx)], 0, false), .Param(0), .PtrElem)
     }
 }
+
+test "foreign: exact words use sealed integer origins and only std.ffi pointers check pointees" {
+    for name in ["CI64", "CU64", "CSize"] {
+        let env = cfn_target_int_env()
+        env.sigs[1] = fo_ti_sig(name)
+        let origin = sn_origin(blood.resolve.origin("std.ffi", name, 0))
+        assert blood.is_foreign_target_int_origin(origin) && !blood.is_foreign_ptr_origin(origin)
+        assert !foreign_direct_transparent_handle(env, 1)
+        assert fo_shape_in(env, fo_op("callback", [fo_view(19)], 19, false))? == "handle -> handle"
+        assert fo_refused_in(env, fo_op("erased", [fo_view(27)], 0, false), .Param(0), .PtrElem)
+        // A foreign package may name a generic opaque handle after a standard word.
+        let other = sn_origin(blood.resolve.origin("app", name, 1))
+        env.sigs[4] = cfn_target_int_ptr_sig(other, "addr")
+        assert !foreign_typed_ptr(env, 4) && foreign_target_int(env, 4) is .None
+        assert fo_shape_in(env, fo_op("opaque", [fo_view(27)], 27, false))? == "handle -> handle"
+    }
+}

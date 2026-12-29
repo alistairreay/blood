@@ -8125,11 +8125,11 @@ priv fn fs_test_spawn_lock_thread(arg: u64) -> (bool, u64) {
         (false, 0u64)
     } else {
         let entry: u64 = std.ffi.CFn.raw(provide { FsLockTestThreadSym } { FsLockTestThreadSym.entry() })
-        let tid: u64 = 0u64
+        let tid = std.ffi.CULong.from_u64(0)
         let rc: i32 = provide { ThreadSys } {
             ThreadSys.create(mut tid, std.Option.None, thread_ptr(entry), thread_ptr(arg))
         }
-        (rc == 0i32, tid)
+        (rc == 0i32, tid.to_u64())
     }
 }
 

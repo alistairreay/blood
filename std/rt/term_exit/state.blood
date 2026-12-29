@@ -625,7 +625,7 @@ priv fn te_capture_fd_stat_id(fd: i32) -> TeFdStatId needs { TermExitSigSys, Ter
     let arch: u32 = te_ld_u32(state, TE_OFF_CPU_ARCH, std.sync.Ordering.Relaxed)
     if arch == TE_ARCH_UNKNOWN { return te_empty_fd_id() }
     let st = std.sys.CStat { words: [0; 18] }
-    let stat_rc = if linux_ilp32() { TermExitAuxSys.fstat_large(fd, mut st) } else { TermExitAuxSys.fstat(fd, mut st) }
+    let stat_rc = if std.os.linux() && rt_ptr_bytes() == 4 { TermExitAuxSys.fstat_large(fd, mut st) } else { TermExitAuxSys.fstat(fd, mut st) }
     if stat_rc != 0 { return te_empty_fd_id() }
     let id: TeFdStatId = te_decode_stat_id(tos, arch, st.words)
     if id.ok == 0u32 { return id }

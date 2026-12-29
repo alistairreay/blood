@@ -3,13 +3,10 @@
 /// the interpreter; text escapes terminal controls before reaching stderr.
 namespace std.rt;
 
-/// The libc writes the leaves make. `std.rt` is the only namespace that may name them, and they
-/// are declared beside their bodies rather than in `std.rt.RtSys` so the leaves alone load into a
-/// store with no other `std`: a fixture store, before a native test build, resolves nothing but
-/// this file. One `printf` per argument type, because a C variadic takes its arguments as written.
+/// One `printf` per argument type. The `ll` formats take full 64-bit words even on ILP32.
 priv extern service RtPrint {
-    fn printf_i64(fmt: str, ...v: i64) -> i32 = "printf";
-    fn printf_u64(fmt: str, ...v: u64) -> i32 = "printf";
+    fn printf_i64(fmt: str, ...v: std.ffi.CI64) -> i32 = "printf";
+    fn printf_u64(fmt: str, ...v: std.ffi.CU64) -> i32 = "printf";
     fn printf_f64(fmt: str, ...v: f64) -> i32 = "printf";
     /// Writes `ch`'s low byte to stdout, returning it or `EOF`.
     fn putchar(ch: i32) -> i32 = "putchar";
@@ -22,14 +19,13 @@ priv fn rt_print_byte(s: str, i: u64) -> u8 = @intrinsic("str_byte");
 /// comparison cannot tell `0.0` from `-0.0`.
 priv fn rt_print_bits(x: f64) -> u64 = @intrinsic("bitcast");
 
-/// A byte as `putchar`'s `int`: the cast is `std.u8.to_i32`'s own intrinsic, named here so the
-/// leaves load into a store that binds no `std` (a fixture's, before a native test build).
+/// A byte as `putchar`'s `int`.
 priv fn rt_print_byte_int(b: u8) -> i32 = @intrinsic("cast");
 
 /// `v` as decimal, sign- or zero-extended to 64 bits by the caller.
 pub fn std.rt.print_i64(v: i64) {
     provide { RtPrint } {
-        RtPrint.printf_i64("%lld", v);
+        RtPrint.printf_i64("%lld", std.ffi.CI64.from_i64(v));
         ()
     }
 }
@@ -37,7 +33,7 @@ pub fn std.rt.print_i64(v: i64) {
 /// `v` as decimal; `%llu` reads the same 64 bits unsigned.
 pub fn std.rt.print_u64(v: u64) {
     provide { RtPrint } {
-        RtPrint.printf_u64("%llu", v);
+        RtPrint.printf_u64("%llu", std.ffi.CU64.from_u64(v));
         ()
     }
 }
@@ -55,30 +51,30 @@ pub fn std.rt.print_f64(v: f64, narrow: bool) {
     let negative: bool = bits > 9223372036854775807u64
     if v != v {
         provide { RtPrint } {
-            RtPrint.printf_i64("nan", 0i64);
+            RtPrint.printf_i64("nan", std.ffi.CI64.from_i64(0))
             ()
         }
     } else if bits & 9223372036854775807u64 == 9218868437227405312u64 {
         if negative {
             provide { RtPrint } {
-                RtPrint.printf_i64("-inf", 0i64);
+                RtPrint.printf_i64("-inf", std.ffi.CI64.from_i64(0))
                 ()
             }
         } else {
             provide { RtPrint } {
-                RtPrint.printf_i64("inf", 0i64);
+                RtPrint.printf_i64("inf", std.ffi.CI64.from_i64(0))
                 ()
             }
         }
     } else if v == 0.0f64 {
         if negative {
             provide { RtPrint } {
-                RtPrint.printf_i64("-0.0", 0i64);
+                RtPrint.printf_i64("-0.0", std.ffi.CI64.from_i64(0))
                 ()
             }
         } else {
             provide { RtPrint } {
-                RtPrint.printf_i64("0.0", 0i64);
+                RtPrint.printf_i64("0.0", std.ffi.CI64.from_i64(0))
                 ()
             }
         }

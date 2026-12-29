@@ -6124,7 +6124,7 @@ test "CCall variadic tail admits HandlePtr, Argv, and TargetIntPtr and matches f
     for sc in [compiler.BirScalar.F16, .F32, .I32, .I64] {
         assert !compiler.c_param_variadic_ok(.Float { scalar: sc })
     }
-    for kind in [compiler.CTargetIntKind.Long, .Size, .Nfds, .Off] {
+    for kind in [compiler.CTargetIntKind.Long, .Size, .Nfds, .Off, .Exact64] {
         for signed in [false, true] {
             assert compiler.c_param_variadic_ok(.TargetInt { kind, signed })
             assert compiler.c_param_variadic_ok(.TargetIntPtr { kind, signed })

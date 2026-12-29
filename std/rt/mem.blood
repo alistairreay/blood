@@ -787,7 +787,11 @@ pub const DET_TLS_TASK_GEN: u64 = 24u64;
 pub const DET_TLS_TURN_ADDR: u64 = 32u64;
 
 @target(os = "linux", os = "macos", os = "windows")
-priv shareable extern service DetHookCall { @indirect fn call(fp: u64, op: u64, rt: u64, a0: u64, a1: u64, a2: u64) -> u64; }
+priv shareable extern service DetHookCall {
+    @indirect fn call(
+        fp: u64, op: std.ffi.CU64, rt: std.ffi.CU64, a0: std.ffi.CU64, a1: std.ffi.CU64, a2: std.ffi.CU64,
+    ) -> std.ffi.CU64
+}
 
 /// This thread's [[DetTlsSlot]] address, or `0` when it is not a deterministic worker or under
 /// the BIR VM (`std.perf.steps() != 0`).
@@ -808,7 +812,12 @@ pub fn det_sched_dispatch(op: u64, slot_a: u64, a0: u64, a1: u64, a2: u64) -> u6
     let fp: u64 = rt_load_u64(slot_a, DET_TLS_HOOK_FP);
     if fp == 0u64 { return 0u64 }
     let run: u64 = rt_load_u64(slot_a, DET_TLS_RT_PTR);
-    provide { DetHookCall } { DetHookCall.call(fp, op, run, a0, a1, a2) }
+    provide { DetHookCall } {
+        DetHookCall.call(
+            fp, std.ffi.CU64.from_u64(op), std.ffi.CU64.from_u64(run),
+            std.ffi.CU64.from_u64(a0), std.ffi.CU64.from_u64(a1), std.ffi.CU64.from_u64(a2),
+        ).to_u64()
+    }
 }
 
 /// Emits a single processor spin-wait hint for short busy-wait and CAS backoff loops:

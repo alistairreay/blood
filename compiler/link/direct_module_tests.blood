@@ -378,7 +378,7 @@ priv fn dm_edges(
     UnitEdges { id, step_budget, callees: move callees, indirect_calls: .None, make_fn_targets: [] }
 }
 
-test "symbol_is_rt_step_uncounted matches rt, sync, tasks, CFn.raw, Ptr.raw, CNfds.from_u64" {
+test "symbol_is_rt_step_uncounted matches rt, sync, tasks and exact FFI conversions" {
     let accepted = [
         "std.rt.pool_fork",
         "std.sync.Mutex.with#0123456789abcdef",
@@ -395,6 +395,14 @@ test "symbol_is_rt_step_uncounted matches rt, sync, tasks, CFn.raw, Ptr.raw, CNf
         "std.ffi.Ptr.raw#abcdef01",
         "std.ffi.CNfds.from_u64",
         "std.ffi.CNfds.from_u64#abcdef01",
+        "std.ffi.CLong.from_i64",
+        "std.ffi.CLong.to_i64",
+        "std.ffi.CULong.from_u64",
+        "std.ffi.CULong.to_u64",
+        "std.ffi.CSize.from_u64",
+        "std.ffi.CSize.to_u64",
+        "std.ffi.CI64.from_i64",
+        "std.ffi.CU64.from_u64",
     ]
     for name in accepted { assert dm_is_rt_uncounted(name) }
 
@@ -439,6 +447,11 @@ test "symbol_is_rt_step_uncounted matches rt, sync, tasks, CFn.raw, Ptr.raw, CNf
         "std.ffi.Ptr.raw#ABCD",
         "std.ffi.Ptr.raw_extra",
         "evil:std.ffi.CNfds.from_u64",
+        "evil:std.ffi.CSize.from_u64",
+        "std.ffi.CLong.from_i64_extra",
+        "std.ffi.CU64.from_u64#ABCD",
+        "std.ffi.CULong.to_u64#",
+        "std.ffi.CI64.to_i64",
         "std.ffi.CNfds.from_u64#",
         "std.ffi.CNfds.from_u64#ABCD",
         "std.ffi.CNfds.from_u64_extra",

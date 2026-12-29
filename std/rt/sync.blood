@@ -27,9 +27,9 @@ pub enum ThreadPtr {
 }
 
 /// ThreadPtr is an FFI handle (one native ptr), including for join and detach.
-/// pthread_create writes the low pointer-sized word of a zeroed tid slot.
+/// pthread_create writes a native-width pthread_t, widened on return like self_id.
 priv shareable extern service ThreadSys {
-    @target(os = "linux", os = "macos") fn create(mut tid: u64, attr: std.Option<ThreadPtr>, start: ThreadPtr, arg: ThreadPtr) -> i32 = "pthread_create";
+    @target(os = "linux", os = "macos") fn create(mut tid: std.ffi.CULong, attr: std.Option<ThreadPtr>, start: ThreadPtr, arg: ThreadPtr) -> i32 = "pthread_create";
     @target(os = "linux", os = "macos") fn detach(tid: ThreadPtr) -> i32 = "pthread_detach";
     /// Waits for a joinable worker thread to exit ([[pool_reap_one_retired]]), so the shared
     /// OS-thread budget unit it held is released only once the kernel thread is gone.
@@ -103,7 +103,21 @@ priv shareable extern service PoolSysWin { @c_symbol("blood_rt_pool_entry_win") 
 priv shareable extern service PoolHookSys { @c_symbol("blood_rt_pool_hook") fn hook() -> std.ffi.CFn<u64>; }
 
 @target(os = "linux", os = "macos", os = "windows")
-priv shareable extern service PoolHookCall { @indirect fn call(fp: u64, op: u64, page: u64, a: u64, b: u64, c: u64) -> u64; }
+priv shareable extern service PoolHookCall {
+    @indirect fn call(
+        fp: u64, op: std.ffi.CU64, page: std.ffi.CU64, a: std.ffi.CU64, b: std.ffi.CU64, c: std.ffi.CU64,
+    ) -> std.ffi.CU64
+}
+
+@inline
+priv fn call_pool_hook(fp: u64, op: u64, page: u64, a: u64, b: u64, c: u64) {
+    let _ = provide { PoolHookCall } {
+        PoolHookCall.call(
+            fp, std.ffi.CU64.from_u64(op), std.ffi.CU64.from_u64(page),
+            std.ffi.CU64.from_u64(a), std.ffi.CU64.from_u64(b), std.ffi.CU64.from_u64(c),
+        )
+    }
+}
 
 priv const POOL_HOOK_ENTER: u64 = 1u64;
 priv const POOL_HOOK_EXIT: u64 = 2u64;
@@ -5648,7 +5662,7 @@ pub fn pool_posix_create_and_commit(
     attr_a: u64, entry_a: u64, arg_a: u64, created_a: u64, pub_page: u64, pub_slot: u64,
 ) -> bool {
     if std.os.target() is .Windows | .Wasm { return false }
-    let tid: u64 = 0u64;
+    let tid = std.ffi.CULong.from_u64(0)
     let attrs = std.Option<ThreadPtr>.Some { value: ThreadPtr.Raw { addr: attr_a } };
     let ok: bool = provide { ThreadSys } {
         ThreadSys.create(mut tid, attrs, ThreadPtr.Raw { addr: entry_a }, ThreadPtr.Raw { addr: arg_a }) == 0
@@ -10177,7 +10191,7 @@ priv fn enter_blocking_into(kind: BlockKind, out_a: u64) -> BlockToken {
         .ContendedMutex => 1,
         .Syscall => 2,
     }
-    let _ = provide { PoolHookCall } { PoolHookCall.call(fp, POOL_HOOK_ENTER, page, kind_u, out_a, 0) }
+    call_pool_hook(fp, POOL_HOOK_ENTER, page, kind_u, out_a, 0)
     let page_id = rt_load_u64(out_a, 0)
     let slot = rt_load_u64(out_a, 8)
     let gen = rt_load_u64(out_a, 16)
@@ -10282,7 +10296,7 @@ pub fn exit_blocking(tok: BlockToken) {
     if page == 0u64 { return () }
     let fp: u64 = std.rt.atomic_load_at<u64>(page + POOL_HOOK_OFF, std.sync.Ordering.Acquire);
     if fp == 0u64 { return () }
-    let _ = provide { PoolHookCall } { PoolHookCall.call(fp, POOL_HOOK_EXIT, page, tok.page_id, tok.slot, tok.gen) };
+    call_pool_hook(fp, POOL_HOOK_EXIT, page, tok.page_id, tok.slot, tok.gen);
 }
 
 /// [[exit_blocking]]'s in-pool body on `page`. Validates the slot, running pool state, full 64-bit

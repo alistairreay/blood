@@ -8,7 +8,7 @@ priv struct RlimitBuf { cur: u64, max: u64 }
 priv fn std.os.getrlimit_once(res_id: i32, mut rl: RlimitBuf) fails { std.os.Errno } {
     if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
     provide { std.os.FdAtSys } {
-        if std.rt.linux_ilp32() {
+        if std.os.linux() && std.rt.linux_ilp32() {
             let _ = std.os.FdAtSys.getrlimit_large(res_id, mut rl)?
         } else {
             let _ = std.os.FdAtSys.getrlimit(res_id, mut rl)?

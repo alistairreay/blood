@@ -617,9 +617,9 @@ test "term_wake_open and term_wake_close serialize concurrent Libc callers and r
             let tids: [u64; 4] = [0u64; 4]
             let spawned: u32 = 0u32
             for i: u64 in 0u64..4u64 {
-                let tid: u64 = 0u64
+                let tid = std.ffi.CULong.from_u64(0)
                 if ThreadSys.create(mut tid, std.Option.None, thread_ptr(entry), thread_ptr(st)) == 0i32 {
-                    tids[spawned.to_u64()] = tid
+                    tids[spawned.to_u64()] = tid.to_u64()
                     spawned += 1u32
                 }
             }
@@ -857,9 +857,9 @@ test "th_watch_size rejects repeat and concurrent calls without leaking fds" {
         let tids: [u64; 4] = [0u64; 4]
         let spawned: u32 = 0u32
         for i: u64 in 0u64..4u64 {
-            let tid: u64 = 0u64
+            let tid = std.ffi.CULong.from_u64(0)
             if ThreadSys.create(mut tid, std.Option.None, thread_ptr(entry), thread_ptr(st)) == 0i32 {
-                tids[spawned.to_u64()] = tid
+                tids[spawned.to_u64()] = tid.to_u64()
                 spawned += 1u32
             }
         }

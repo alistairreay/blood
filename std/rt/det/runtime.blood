@@ -426,19 +426,20 @@ pub fn det_run_lifecycle(run: u64, count: u64, entry_a: u64, dispatch_hook: (u64
 /// Creates the thread for the worker record at `rec` and commits it: its `pthread_t` to the record,
 /// then `next_started` to `DET_RUN_STARTED`. Returns `false` when the host refused the thread.
 ///
-/// Listed in `compiler.unit_name_is_step_uncounted`: it calls only intrinsics and
-/// `ThreadSys.create`, so no step check can trap between creating a thread and counting it.
+/// Listed in `compiler.unit_name_is_step_uncounted`: after `ThreadSys.create` it calls only
+/// intrinsics, so no step check can trap between creating a thread and counting it.
 @cold
 @overflow(wrap)
 pub fn det_posix_create_and_commit(attr_a: u64, entry_a: u64, rec: u64, run: u64, next_started: u64) -> bool {
     if std.os.target() is .Windows | .Wasm { return false }
-    let tid: u64 = 0u64
+    let tid = std.ffi.CULong.from_u64(0)
     let attrs = std.Option<ThreadPtr>.Some { value: ThreadPtr.Raw { addr: attr_a } }
     let created: bool = provide { ThreadSys } {
         ThreadSys.create(mut tid, attrs, ThreadPtr.Raw { addr: entry_a }, ThreadPtr.Raw { addr: rec }) == 0i32
     }
     if created {
-        rt_store_u64(rec, DET_WORKER_TID, tid)
+        // Use the intrinsic cast here so publication cannot hit a step check.
+        rt_store_u64(rec, DET_WORKER_TID, tid.bits.to_u64())
         std.rt.atomic_store_at<u64>(run + DET_RUN_STARTED, next_started, std.sync.Ordering.Release)
     }
     created

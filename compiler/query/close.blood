@@ -299,7 +299,7 @@ priv fn matches_uncounted_ns(
 }
 
 /// Whether `sym` names a root-vouched `std` runtime, synchronization, or task-scheduler body (plus
-/// the single-field `std.ffi.{CFn.raw,Ptr.raw,CNfds.from_u64}` wrappers) whose own instructions run
+/// the exact single-field FFI conversions used while holding runtime locks) whose instructions run
 /// without step-budget checks inside a `@budget(max_steps)` cone.
 ///
 /// Only the root-vouched `std` package links a bare `std.*` name in [[qualified_name]]; every
@@ -328,6 +328,14 @@ pub fn symbol_is_rt_step_uncounted(sym: compiler.SymbolName) -> bool {
         || matches_exact_or_spec(bytes, lo, n, "std.ffi.CFn.raw")
         || matches_exact_or_spec(bytes, lo, n, "std.ffi.Ptr.raw")
         || matches_exact_or_spec(bytes, lo, n, "std.ffi.CNfds.from_u64")
+        || matches_exact_or_spec(bytes, lo, n, "std.ffi.CLong.from_i64")
+        || matches_exact_or_spec(bytes, lo, n, "std.ffi.CLong.to_i64")
+        || matches_exact_or_spec(bytes, lo, n, "std.ffi.CULong.from_u64")
+        || matches_exact_or_spec(bytes, lo, n, "std.ffi.CULong.to_u64")
+        || matches_exact_or_spec(bytes, lo, n, "std.ffi.CSize.from_u64")
+        || matches_exact_or_spec(bytes, lo, n, "std.ffi.CSize.to_u64")
+        || matches_exact_or_spec(bytes, lo, n, "std.ffi.CI64.from_i64")
+        || matches_exact_or_spec(bytes, lo, n, "std.ffi.CU64.from_u64")
 }
 
 /// `close_symbol` for a walked unit, pushing its hash to `cone.std_syms` when the trusted `std`

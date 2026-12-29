@@ -52,13 +52,9 @@ const VIEW_EXCLUDED_WORDS = [
 const CONTEXT_WORDS = [
   'pub', 'prop', 'default', 'bundle', 'shareable',
   'extern', 'service', 'layer', 'trait', 'impl', 'type', 'linear',
-  'defer', 'errdefer', 'view', 'dyn', 'provide',
+  'defer', 'errdefer', 'view', 'dyn',
+  'fail', 'try', 'provide',
 ];
-
-// Contextual operand heads that consume a following expression rather than
-// starting a bare tagged string (`fail"x"`, `try"x"`, plus `assert"x"` below);
-// they remain valid as dotted member tags (`m.fail"x"`).
-const OPERAND_HEAD_WORDS = ['fail', 'try'];
 
 // Single-letter prefixes that `lex_one` consumes before `"` as raw, byte, or
 // C-string literals rather than as a `Tok.Word`. They may precede `.` in a
@@ -66,8 +62,8 @@ const OPERAND_HEAD_WORDS = ['fail', 'try'];
 // `m.r"..."`, `m.b"..."`, or `m.c"..."`).
 const LITERAL_PREFIX_WORDS = ['b', 'c', 'r'];
 
-
 const FORK_CONTEXT_WORDS = [
+  'assert',
   'scope', 'fork', 'all', 'race', 'race_ok', 'with_timeout', 'quote',
 ];
 
@@ -114,11 +110,10 @@ module.exports = grammar({
     [$._view_atom_type, $.view_type, $._binder, $._tag_end_ident],
     [$._tag_path, $._tag_open_path, $.path],
     [$._ident, $._lit_prefix_segment],
-    [$._ident, $._op_head_segment],
     [$._ident, $._tag_end_segment],
     [$._name, $._tag_end_segment],
-    [$.assert_expr, $._op_head_ident],
-    [$.let_statement, $.assert_expr, $._op_head_ident],
+    [$.assert_expr, $._tag_end_ident],
+    [$.let_statement, $.assert_expr, $._tag_end_ident],
     [$.quote_open, $._tag_end_ident],
     [$.with_timeout_expr, $._tag_end_ident],
     [$.race_expr, $._tag_end_ident],
@@ -889,26 +884,19 @@ module.exports = grammar({
       alias($.scalar_type, $.identifier),
     )),
 
-    _op_head_ident: $ => choice(
-      prec(-1, alias(choice(...OPERAND_HEAD_WORDS), $.identifier)),
-      alias('assert', $.identifier),
-    ),
-
     _lit_prefix_segment: $ => field('name', $._lit_prefix_ident),
-
-    _op_head_segment: $ => field('name', $._op_head_ident),
 
     _tag_path: $ => choice(
       alias($._tag_end_segment, $.path_segment),
       seq(
         choice($._tag_path, $._tag_open_path),
         alias($._member_dot, '.'),
-        alias(choice($._tag_end_segment, $._op_head_segment), $.path_segment),
+        alias($._tag_end_segment, $.path_segment),
       ),
     ),
 
     _tag_open_path: $ => choice(
-      alias(choice($._lit_prefix_segment, $._op_head_segment), $.path_segment),
+      alias($._lit_prefix_segment, $.path_segment),
       seq(
         choice($._tag_path, $._tag_open_path),
         alias($._member_dot, '.'),
@@ -1334,7 +1322,6 @@ module.exports = grammar({
     _view_ident: $ => choice(
       $.identifier,
       $._lit_prefix_ident,
-      $._op_head_ident,
       prec(-1, alias(choice(...CONTEXT_WORDS), $.identifier)),
       alias($._view_eol, $.identifier),
       alias(choice(...FORK_CONTEXT_WORDS), $.identifier),
@@ -1347,7 +1334,7 @@ module.exports = grammar({
       alias(choice(...FORK_CONTEXT_WORDS), $.identifier),
     ),
 
-    _ident: $ => choice($._tag_end_ident, $._lit_prefix_ident, $._op_head_ident),
+    _ident: $ => choice($._tag_end_ident, $._lit_prefix_ident),
 
     _view_name: $ => choice($._view_ident, $.raw_identifier),
     _name: $ => choice($._ident, $.raw_identifier),

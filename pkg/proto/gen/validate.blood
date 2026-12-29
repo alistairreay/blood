@@ -805,8 +805,8 @@ priv fn build_from_raw_with_types(
         if b.path_index.lookup_str(map_entries[i].file_path) is .Some(fi) {
             for j in 0..map_entries[i].entries.len() {
                 let e = map_entries[i].entries[j]
-                if !e.used && e.val_kind is .Some {
-                    let _ = resolve_field_type_ref(mut b, fi, e.scope, e.val_name, e.val_span)
+                if !e.used && e.val_kind is .Some && e.scope is .Some(scope) {
+                    let _ = resolve_field_type_ref(mut b, fi, scope, e.val_name, e.val_span)
                 }
             }
         }

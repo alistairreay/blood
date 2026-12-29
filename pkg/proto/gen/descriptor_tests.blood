@@ -609,7 +609,7 @@ priv fn parse_descriptor_with_maps(bytes: [u8]) -> DescriptorParse {
     if parsed.diagnostics.len() > 0 || parsed.map_entries.len() == 0 { return parsed }
     let entries = move parsed.map_entries
     let b = prepare_schema_builder(move parsed.files, false, move parsed.expected_types, mut entries)
-    DescriptorParse { files: move b.raw, diagnostics: [], expected_types: move b.expected_types, map_entries: [] }
+    DescriptorParse { files: move b.raw, diagnostics: move b.diags, expected_types: move b.expected_types, map_entries: [] }
 }
 
 priv fn expect_invalid_desc(root: std.bytes.Bytes, needle: str) {
@@ -1020,12 +1020,12 @@ test "schema file count is capped before any per-file allocation" {
     assert native.diagnostics[0].message == "schema exceeds ${MAX_SCHEMA_FILES} files"
 }
 
-test "map entry shadowing is tracked per file when many files share the visited scratch" {
+test "map entry shadowing is tracked per file across many files" {
     // Every file declares a distinct `b.Outer{i}` with a map; only odd files import the shadow.
     let m_dep: std.bytes.Bytes = std.bytes.Bytes.new()
     enc_str(mut m_dep, 1u64, "b")
     let f_dep: std.bytes.Bytes = std.bytes.Bytes.new()
-    enc_str(mut f_dep, 1u64, "dep.proto"); enc_str(mut f_dep, 2u64, "a.b"); enc_msg_field(mut f_dep, 4u64, m_dep)
+    enc_str(mut f_dep, 1u64, "dep.proto"); enc_str(mut f_dep, 2u64, "a.b"); enc_msg_field(mut f_dep, 4u64, m_dep); enc_str(mut f_dep, 12u64, "proto3")
     let root: std.bytes.Bytes = wrap_file_set(f_dep)
     for i in 0u64..6u64 {
         let msg: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -1036,6 +1036,7 @@ test "map entry shadowing is tracked per file when many files share the visited 
         enc_str(mut f, 1u64, "use${i}.proto"); enc_str(mut f, 2u64, "a.b")
         if i % 2u64 == 1u64 { enc_str(mut f, 3u64, "dep.proto") }
         enc_msg_field(mut f, 4u64, msg)
+        enc_str(mut f, 12u64, "proto3")
         enc_msg_field(mut root, 1u64, f)
     }
     let parsed: DescriptorParse = parse_descriptor_with_maps(root.view_of())
@@ -1479,4 +1480,30 @@ test "descriptor rejects named keys and invalid values on all map entries" {
     mr.message(3, encode_map_entry("Kind", str_key, i32_val))
     mr.message(3, encode_map_entry("ItemsEntry", str_key, ref_val))
     expect_illegal_type_desc(wrap_proto3_file_with_msg(mr.finish()), "map entry")
+}
+
+test "duplicate descriptor file paths do not re-register synthetic map entry names" {
+    let first_msg = std.bytes.Bytes.new()
+    enc_str(mut first_msg, 1u64, "First")
+    enc_msg_field(mut first_msg, 3u64, enc_map_entry_desc("AEntry", .String, TypeRef.Scalar { scalar: .Int32 }))
+    enc_msg_field(mut first_msg, 3u64, enc_map_entry_desc("BEntry", .String, TypeRef.Scalar { scalar: .Int32 }))
+    enc_msg_field(mut first_msg, 2u64, enc_field_desc("a", 1u64, 3u64, 11u64, "AEntry", .None, false, .None))
+    enc_msg_field(mut first_msg, 2u64, enc_field_desc("b", 2u64, 3u64, 11u64, "BEntry", .None, false, .None))
+    let f0 = std.bytes.Bytes.new()
+    enc_str(mut f0, 1u64, "x.proto"); enc_str(mut f0, 2u64, "p"); enc_msg_field(mut f0, 4u64, first_msg); enc_str(mut f0, 12u64, "proto3")
+    let root = wrap_file_set(f0)
+    for i in 1u64..4u64 {
+        let extra = std.bytes.Bytes.new()
+        enc_str(mut extra, 1u64, "Extra${i}")
+        enc_msg_field(mut extra, 3u64, enc_map_entry_desc("UnusedEntry", .String, TypeRef.Scalar { scalar: .Int32 }))
+        let fi = std.bytes.Bytes.new()
+        enc_str(mut fi, 1u64, "x.proto"); enc_str(mut fi, 2u64, "p"); enc_msg_field(mut fi, 4u64, extra); enc_str(mut fi, 12u64, "proto3")
+        enc_msg_field(mut root, 1u64, fi)
+    }
+    let res = build_schema_from_descriptor(root.view_of())
+    assert res.schema is .None
+    assert res.diagnostics.len() == 3u64
+    for d in res.diagnostics {
+        assert d.message.contains("duplicate schema file path")
+    }
 }

@@ -20,7 +20,7 @@ priv struct FieldTypeExpectation {
 
 priv struct DecodedMapEntry {
     priv full_name: str
-    priv scope: str
+    priv scope: Option<str>
     priv key_name: str
     priv val_name: str
     priv val_span: Span
@@ -605,7 +605,7 @@ priv fn convert_message(
                 .Some(val_exp[0].kind)
             } else { .None }
             entries.push(DecodedMapEntry {
-                full_name: cs, scope: scope.clone(), key_name, val_name,
+                full_name: cs, scope: .Some(scope.clone()), key_name, val_name,
                 val_span: val_f.span, val_kind,
             })
         }
@@ -723,7 +723,7 @@ priv fn parse_descriptor_set(bytes: [u8]) -> DescriptorParse {
                 let ms = qualify_scope(df_file.package, df_file.messages[mi].name)
                 if df_file.messages[mi].map_entry {
                     entries.push(DecodedMapEntry {
-                        full_name: ms.clone(), scope: "", key_name: "", val_name: "",
+                        full_name: ms.clone(), scope: .None, key_name: "", val_name: "",
                         val_span: df_file.messages[mi].span, val_kind: .None, used: true,
                     })
                 }
@@ -781,7 +781,7 @@ priv fn find_expected_type(
 }
 
 priv fn promote_message_maps(
-    mut b: Builder, file_idx: u64, scope: str, by_name: Map<str, u64>,
+    mut b: Builder, file_idx: u64, scope: str, by_name: std.BTreeMap<str, u64>,
     mut entries: Vec<DecodedMapEntry>, mut dropped: Vec<bool>, mut msg: RawMessage,
 ) {
     for k in 0..msg.members.len() {
@@ -793,8 +793,9 @@ priv fn promote_message_maps(
             let .MapEntry(full) = lookup_named_type(
                 mut b, file_idx, scope, field.type_name, field.span, .Probe,
             ) else { continue }
-            let .Some(ei) = by_name.lookup_str(full) else { continue }
-            if entries[ei].scope.len() == 0 || entries[ei].scope != scope { continue }
+            let .Some(ei) = by_name.get_cloned(full) else { continue }
+            let .Some(entry_scope) = entries[ei].scope else { continue }
+            if entry_scope != scope { continue }
             entries[ei].used = true
             let span = field.span
             if entries[ei].val_kind is .Some(vk) {
@@ -823,12 +824,19 @@ priv fn promote_message_maps(
 /// `lookup_named_type` after phase-1 `collect_symbols`, then registers synthetic map-field names.
 priv fn promote_descriptor_map_fields(mut b: Builder, mut map_entries: Vec<FileMapEntries>) {
     let dropped: Vec<bool> = Vec.filled(b.expected_types.len(), false)
+    let visited: Vec<bool> = Vec.filled(b.raw.len(), false)
+    let promoted_files: Vec<u64> = Vec.with_capacity(map_entries.len())
     for i in 0..map_entries.len() {
         let .Some(fi) = b.path_index.lookup_str(map_entries[i].file_path) else { continue }
-        let by_name: Map<str, u64> = Map.with_capacity<str, u64>(map_entries[i].entries.len())
+        // Duplicate file paths already fail in new_builder; visit each raw file at most once.
+        if visited[fi] { continue }
+        visited[fi] = true
+        promoted_files.push(fi)
+        let by_name: std.BTreeMap<str, u64> = std.BTreeMap.new()
         for j in 0..map_entries[i].entries.len() {
-            if !by_name.contains_str(map_entries[i].entries[j].full_name) {
-                by_name.insert_str_view(map_entries[i].entries[j].full_name, j)
+            let name = map_entries[i].entries[j].full_name
+            if !by_name.contains(name) {
+                by_name.insert(name.clone(), j)
             }
         }
         // Keep b.raw length and package intact for lookup_package and vis_has.
@@ -859,8 +867,7 @@ priv fn promote_descriptor_map_fields(mut b: Builder, mut map_entries: Vec<FileM
     if added { sort_expected_types(mut kept) }
     b.expected_types = move kept
     // Phase 2: register synthetic map-field names after all files finish probing b.map_entries.
-    for i in 0..map_entries.len() {
-        let .Some(fi) = b.path_index.lookup_str(map_entries[i].file_path) else { continue }
+    for fi in promoted_files {
         let package = b.raw[fi].package.clone()
         let msgs = std.mem.take(mut b.raw[fi].messages)
         for m in 0..msgs.len() {

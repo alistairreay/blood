@@ -535,7 +535,7 @@ priv fn is_in_package(pkg: str, name: str) -> bool {
 }
 
 /// Populates `b.visible_packages` for `file_idx` in ascending `b.packages` order. `build_from_raw`
-/// validates one file at a time, so each referencing file scans its visibility row at most once.
+/// validates one file at a time, so each file scans its visibility row at most once per pass.
 priv fn ensure_visible_packages(mut b: Builder, file_idx: u64) {
     if b.visible_packages_file is .Some(cur) && cur == file_idx { return }
     b.visible_packages.clear()

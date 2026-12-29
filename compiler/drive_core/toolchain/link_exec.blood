@@ -818,6 +818,18 @@ pub fn link_purge_thinlto_cache_on_overflow(cache_dir: str, stderr: str) needs {
     }
 }
 
+/// LLD copies the first .ARM.attributes section verbatim. The system startup
+/// object describes D16 even when every application object uses NEON. Have the
+/// same clang emit a code-free EABI attributes object before the CRT, including
+/// on ThinLTO links where the application objects are still bitcode.
+priv fn armv7_attributes_object(plan: LinkPlan, cc: str, path: str) needs { std.os.Libc } fails { LinkFault } {
+    let argv: Vec<str> = [
+        "--target=${plan.target.triple()}", "-mcpu=${plan.lto_cpu}", "-mfpu=neon-vfpv3",
+        "-mfloat-abi=hard", "-Qunused-arguments", "-x", "c", "-c", "/dev/null", "-o", safe_arg_path(path),
+    ]
+    run_link_command(link_cc_command(cc, argv, false), plan.target, path)?
+}
+
 priv fn link_objects_staged(
     plan: LinkPlan,
     inputs: LinkInputs,
@@ -1030,7 +1042,15 @@ priv fn link_objects_staged(
                 direct_link_command(linked, eff_inputs, paths, lld, mold_spec)
             } else { Option.None }
             let (cmd, used_inline_objs) = match direct {
-                .Some((command, inlined)) => (command, inlined)
+                .Some((command, inlined)) => {
+                    if target.arch() is .Armv7 && linked.lto_features.split(",").contains("+neon") {
+                        let attrs = "${scratch.tmp}.arm-attrs.o"
+                        armv7_attributes_object(linked, cc_prog, attrs)?
+                        let argv: Vec<str> = [safe_arg_path(attrs)]
+                        for arg in command.args { argv.push(arg.clone()) }
+                        (std.sys.Command { args: argv, ..command.clone() }, inlined)
+                    } else { (command, inlined) }
+                }
                 .None => {
                     let android_sysroot: Option<str> = if musl.len() == 0u64 && elf && is_clang && target.is_android() && !cc_flags_have_sysroot(eff_inputs.ld_flags) {
                         android_ndk_sysroot_for(cc_prog)

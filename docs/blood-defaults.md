@@ -55,21 +55,32 @@ Three switches help find memory bugs (keep the `BLOOD_RT_` prefix):
 | Target | Builds for |
 |---|---|
 | x86-64 | `x86-64-v3`: AVX2, so Intel Haswell, AMD Zen or newer |
+| Linux armv7 | ARMv7-A hard float, Cortex-A9 tuning, VFPv3-D16 |
 | Linux arm64 | `armv8.2-a` with dot product and LSE atomics |
 | Windows arm64 | `armv8-a` with LSE atomics and crypto |
 | Macs with Apple silicon, and Apple simulators | `apple-m1` |
 | iPhone and other Apple devices | Clang's default for the device |
 | WebAssembly | 128-bit SIMD, bulk memory, mutable globals, sign extension and saturating conversions |
 
-Override with `BLOOD_CPU`:
+`blood build --cpu CPU` overrides `BLOOD_CPU` for one build. Both use the same target-specific rules.
 
-- `BLOOD_CPU=generic` omits the optional CPU flag on every target, including `-msimd128` on WebAssembly
+- `BLOOD_CPU=generic` omits the optional CPU flag outside ARMv7, including `-msimd128` on WebAssembly
   (keeping the other four features above; SIMD lowers without `simd128`). `BLOOD_CPU=no-simd128` also
   passes `-mno-simd128` to LLVM.
 - `BLOOD_CPU=x86-64-v4` names another CPU (enables AVX-512).
-- Values starting with `-` (such as `-march=armv8-a+crypto`) pass straight to Clang.
+- Outside ARMv7, values starting with `-` (such as `-march=armv8-a+crypto`) pass straight to Clang.
 
-Cross-architecture builds ignore `BLOOD_CPU`, except `generic` and WebAssembly features like `no-simd128`.
+Cross-architecture builds ignore host CPU names that do not apply to the selected target.
+
+For `--target linux-armv7`, leaving the CPU unset or choosing `generic` or `none` keeps
+`-mfpu=vfpv3-d16 -mfloat-abi=hard`. Use `blood build app.main --target linux-armv7 --cpu cortex-a9`
+or set `BLOOD_CPU=cortex-a9` for NEONv1 and all 32 VFPv3 D registers. This requires hardware
+support at launch. The spellings `neon`, `cortex-a9+neon` and `-mcpu=cortex-a9 -mfpu=neon-vfpv3`
+select the same profile. Cortex-A5, A7, A8, A12, A15, A17 and Krait are also accepted
+(e.g. `cortex-a8`). Only opt in on parts with NEON. A `+noneon` suffix, `-mno-neon` or
+`-mfpu=vfpv3-d16` disables it. Unknown ARMv7 choices fall back to the portable profile.
+Both profiles use the same target triple and sealed standard library. CPU and FPU flags
+partition native objects and ThinLTO caches. `build --std-store` does not accept `--cpu`.
 
 Some hashing and encryption code (such as SHA-256, AES-GCM and CRC-32) checks for CPU instructions at run
 time and uses them if present. On x86-64, `BLOOD_CPU=-mno-sha`, `-mno-aes` or `-mno-pclmul` (and

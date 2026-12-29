@@ -189,7 +189,7 @@ priv fn alignr_pshufb_intr(isa: SimdIsa, parts: LaneEmit) -> Option<str> {
     if parts.width != 16 || !(parts.scalar is .U8) || parts.bool_lane { return .None }
     match isa {
         .X86Ssse3 | .X86Avx2 | .X86Avx512Bw => compress_swizzle_intr(isa)
-        .Generic | .Neon | .NeonCrypto | .WasmSimd128 => .None
+        .Generic | .Armv7Neon | .Neon | .NeonCrypto | .WasmSimd128 => .None
     }
 }
 
@@ -525,7 +525,7 @@ priv fn x86_pmadd_intr(isa: SimdIsa, out_w: u64) -> Option<(str, u64)> {
         .X86Avx512Bw => if out_w >= 16 { .Some(("llvm.x86.avx512.pmaddw.d.512", 16)) }
             else if out_w >= 8 { .Some(("llvm.x86.avx2.pmadd.wd", 8)) }
             else { .Some(("llvm.x86.sse2.pmadd.wd", 4)) }
-        .Generic | .Neon | .NeonCrypto | .WasmSimd128 => .None
+        .Generic | .Armv7Neon | .Neon | .NeonCrypto | .WasmSimd128 => .None
     }
 }
 
@@ -983,7 +983,7 @@ priv fn compress_swizzle_intr(isa: SimdIsa) -> Option<str> {
         .X86Ssse3 | .X86Avx2 | .X86Avx512Bw => .Some("llvm.x86.ssse3.pshuf.b.128")
         .Neon | .NeonCrypto => .Some("llvm.aarch64.neon.tbl1.v16i8")
         .WasmSimd128 => .Some("llvm.wasm.swizzle")
-        .Generic => .None
+        .Generic | .Armv7Neon => .None
     }
 }
 
@@ -1145,6 +1145,18 @@ priv fn emit_swizzle_chunk(mut out: str, mut fe: FnEmitter, isa: SimdIsa, chunk_
     let n = fresh_tmp(mut fe)
     let vt = "<$chunk_w x i8>"
     match isa {
+        SimdIsa.Armv7Neon => {
+            for i in 0u64..2 {
+                let mask = lane_range_mask(8 * i, 8)
+                emit_ir3(mut out, fe, "  %swt~0_~n = shufflevector <16 x i8> ~1, <16 x i8> poison, <8 x i32> ~2\n", n, "$i", tv, mask)
+                emit_ir3(mut out, fe, "  %swi~0_~n = shufflevector <16 x i8> ~1, <16 x i8> poison, <8 x i32> ~2\n", n, "$i", iv, mask)
+            }
+            for i in 0u64..2 {
+                emit_ir1(mut out, fe, "  %swr~0_~n = call <8 x i8> @llvm.arm.neon.vtbl2(<8 x i8> %swt0_~n, <8 x i8> %swt1_~n, <8 x i8> %swi~0_~n)\n", n, "$i")
+            }
+            emit_ir1(mut out, fe, "  %sw_r_~n = shufflevector <8 x i8> %swr0_~n, <8 x i8> %swr1_~n, <16 x i32> ~0\n", n, lane_range_mask(0, 16))
+            "%sw_r_$n"
+        }
         SimdIsa.Neon | SimdIsa.NeonCrypto => {
             emit_ir2(mut out, fe, "  %sw_r_~n = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> ~0, <16 x i8> ~1)\n", n, tv, iv)
             "%sw_r_$n"
@@ -1391,7 +1403,9 @@ priv fn push_lane_op_decls(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotpr
                 push_unary_intrinsic(mut set, .U64, .TrailingZeros)
             }
         }
-        LaneOpKind.Movemask => if (isa is SimdIsa.Neon || isa is SimdIsa.NeonCrypto) && (w == 16 || w == 32 || w == 64) {
+        LaneOpKind.Movemask => if isa is .Armv7Neon {
+            set.push(c_decl("llvm.arm.neon.vpadd.v8i8", "declare <8 x i8> @llvm.arm.neon.vpadd.v8i8(<8 x i8>, <8 x i8>) nounwind readnone"))
+        } else if (isa is SimdIsa.Neon || isa is SimdIsa.NeonCrypto) && (w == 16 || w == 32 || w == 64) {
             set.push(c_decl("llvm.aarch64.neon.addp.v16i8", "declare <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8>, <16 x i8>) nounwind readnone"))
             if w == 16 {
                 push_unary_intrinsic(mut set, .U64, .TrailingZeros)
@@ -1422,6 +1436,8 @@ priv fn push_lane_op_decls(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotpr
         }
         LaneOpKind.Swizzle => match isa {
             SimdIsa.Generic => ()
+            SimdIsa.Armv7Neon =>
+                set.push(c_decl("llvm.arm.neon.vtbl2", "declare <8 x i8> @llvm.arm.neon.vtbl2(<8 x i8>, <8 x i8>, <8 x i8>) nounwind readnone"))
             SimdIsa.Neon | SimdIsa.NeonCrypto =>
                 set.push(c_decl("llvm.aarch64.neon.tbl1.v16i8", "declare <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8>, <16 x i8>) nounwind readnone"))
             SimdIsa.WasmSimd128 =>

@@ -2173,6 +2173,10 @@ pub fn link_argv_with(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str, ll
 /// (the caller's `scratch.ver`). Empty derives `${rsp}.ver` for pure test plans; a direct Darwin
 /// link passes its separate `filelist` as `rsp`, so production links always pass `ver_path` here.
 pub fn link_argv_with_ver(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str, lld: LinkLld, knobs: LinkKnobs, ver_path: str) -> Vec<str> {
+    link_argv_for_linker(plan, inputs, rsp, tmp, lld, knobs, ver_path, false)
+}
+
+fn link_argv_for_linker(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str, lld: LinkLld, knobs: LinkKnobs, ver_path: str, direct_elf: bool) -> Vec<str> {
     let target = plan.target
     let fmt = target.obj_format()
     let ver = if ver_path != "" { ver_path.clone() } else { "${rsp}.ver" }
@@ -2191,7 +2195,15 @@ pub fn link_argv_with_ver(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str
         out.push(a.clone())
     }
     let lto_plan = LinkPlan { thinlto_cache_dir: link_thinlto_cache_dir(plan, lld, knobs), knobs: knobs.clone(), ..plan.clone() }
-    for a in link_lto_args_for(lto_plan, lld, knobs.lto) { out.push(a.clone()) }
+    // The ARMv7 attributes object must precede the CRT even with LTO. Translate only
+    // our own Clang switches for the direct LLD recipe. Keep user ld_flags opaque.
+    let arm_lld = direct_elf && target == LINUX_ARMV7
+    for a in link_lto_args_for(lto_plan, lld, knobs.lto) {
+        if arm_lld && a == "-flto=thin" { out.push("-Wl,-plugin-opt=thinlto") }
+        else if arm_lld && a == "-flto=full" { continue }
+        else if arm_lld && a.starts_with("-O") { out.push("-Wl,-plugin-opt=${a[1..a.len()]}") }
+        else { out.push(a.clone()) }
+    }
     for a in link_tls_args_for(plan, lld, knobs) { out.push(a.clone()) }
     for a in link_pgo_args_for(plan, knobs.pgo) { out.push(a.clone()) }
     for a in link_pgo_layout_args_for(plan, lld, knobs) { out.push(a.clone()) }

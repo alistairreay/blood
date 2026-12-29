@@ -632,6 +632,52 @@ priv fn emit_neon_pred_movemask(mut out: str, fe: FnEmitter, n: u64, w: u64, vt:
     }
 }
 
+/// Fold eight weighted predicate bytes into one byte per D register. Pairing
+/// adjacent registers at *each* level concatenates the packed masks in lane order,
+/// saving the second pair of adds and the GPR shift/or on a 32-lane input.
+priv fn emit_armv7_movemask(mut out: str, fe: FnEmitter, n: u64, w: u64, mv: str, dreg: str) {
+    let vt = "<$w x i8>"
+    emit_ir3(mut out, fe, "  %mm_b_~n = trunc ~0 ~1 to <~2 x i1>\n  %mm_s_~n = sext <~2 x i1> %mm_b_~n to ~0\n", n, vt, mv, "$w")
+    let parts: Vec<str> = []
+    let count = if w < 8 { 1u64 } else { w / 8 }
+    if w < 16 {
+        let mask = if w == 2 { "<i32 0, i32 1, i32 2, i32 2, i32 2, i32 2, i32 2, i32 2>" }
+            else { lane_range_mask(0, 8) }
+        emit_ir2(mut out, fe, "  %mm_d_~n = shufflevector ~0 %mm_s_~n, ~0 zeroinitializer, <8 x i32> ~1\n", n, vt, mask)
+        emit_ir0(mut out, fe, "  %mm_w_~n = and <8 x i8> %mm_d_~n, <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>\n", n)
+        parts.push("%mm_w_$n")
+    } else {
+        for i in 0..(w / 16) {
+            emit_ir3(mut out, fe, "  %mm_q~0_~n = shufflevector ~1 %mm_s_~n, ~1 poison, <16 x i32> ~2\n", n, "$i", vt, lane_range_mask(i * 16, 16))
+            emit_ir2(mut out, fe, "  %mm_w~0_~n = and <16 x i8> %mm_q~0_~n, ~1\n", n, "$i", NEON_MOVEMASK_WEIGHTS)
+            for half in 0u64..2 {
+                let id = "%mm_d${i}_${half}_$n"
+                emit_ir3(mut out, fe, "  ~0 = shufflevector <16 x i8> %mm_w~1_~n, <16 x i8> poison, <8 x i32> ~2\n", n, id, "$i", lane_range_mask(half * 8, 8))
+                parts.push(id)
+            }
+        }
+    }
+    for level in 0u64..3 {
+        let next: Vec<str> = []
+        for i in 0..((parts.len() + 1) / 2) {
+            let rhs = if parts.len() == 1 { parts[0].clone() } else { parts[2 * i + 1].clone() }
+            let id = "%mm_p${level}_${i}_$n"
+            emit_ir3(mut out, fe, "  ~0 = call <8 x i8> @llvm.arm.neon.vpadd.v8i8(<8 x i8> ~1, <8 x i8> ~2)\n", n, id, parts[2 * i], rhs)
+            next.push(id)
+        }
+        parts = next
+    }
+    if w == 64 {
+        emit_ir2(mut out, fe, "  ~0 = bitcast <8 x i8> ~1 to i64\n", n, dreg, parts[0])
+    } else {
+        let bits = count * 8
+        let packed = "<${8 / count} x i$bits>"
+        let val = if w == 32 { dreg.clone() } else { "%mm_first_$n" }
+        emit_ir3(mut out, fe, "  %mm_v_~n = bitcast <8 x i8> ~0 to ~1\n  ~2 = extractelement ~1 %mm_v_~n, i32 0\n", n, parts[0], packed, val)
+        if w != 32 { emit_ir2(mut out, fe, "  ~0 = zext i~1 %mm_first_~n to i32\n", n, dreg, "$bits") }
+    }
+}
+
 /// Lowers `LaneOpKind.Movemask` without forming `<W x i1>` wider than the target's native mask
 /// register (preventing LLVM 23 `SROA` `<64 x i1>`/`<32 x i1>` `vpinsrb` scalarization across
 /// structs), folds ARM64 NEON 16/32/64-lane predicate masks and 16-lane scan masks (`== 0`,
@@ -651,6 +697,10 @@ priv fn emit_lane_movemask(mut out: str, mut fe: FnEmitter, c: FnCtx, w: u64, ds
     let bt = "<$w x i1>"
     let mv = load_lane_value(mut out, mut fe, c.f, src, vt, 1)
     let dreg = reg_ssa(fe, dst)
+    if isa is .Armv7Neon {
+        emit_armv7_movemask(mut out, fe, n, w, mv, dreg)
+        return
+    }
     if uses_wasm_bitmask(isa, w) {
         emit_wasm_movemask(mut out, mut fe, c, n, w, vt, mv, dst, dreg)
         return

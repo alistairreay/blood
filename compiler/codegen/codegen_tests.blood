@@ -2748,3 +2748,20 @@ test "staged_const_slot_use and staged_const_slot_eligible classify bounds, call
         assert staged_const_slot_use(f, m, callfn, 0) is SlotUse.Other
     }
 }
+
+test "ARMv7 NEON has no ARMv8 crypto, dot product, CRC, half precision or integer divide" {
+    let t = LlvmTarget.Armv7Linux
+    let flags: Vec<str> = ["-Xclang", "-target-feature", "-Xclang", "+neon,+vfp3d16,+d32,+crypto,+dotprod,+crc,+fp16,+hwdiv"]
+    let a = armv7_profile(flags.view_of()).attrs()
+    assert simd_isa_for(t, flags.view_of()) is .Armv7Neon
+    assert !target_has_dotprod(t, a) && !target_has_crc32c(t, a) && !target_has_f16_fma(t, a, 16)
+    let cs = target_crypto_state(t, a)
+    assert !cs.aes && !cs.clmul && !cs.sha1 && !cs.sha256 && !cs.sha512
+    assert a.features.contains("-hwdiv,-hwdiv-arm") && a.features.contains("-vfp4")
+    for off in ["-neon", "-d32", "-vfp3"] {
+        let restricted = flags.clone()
+        restricted.push("-target-feature")
+        restricted.push(off.clone())
+        assert simd_isa_for(t, restricted.view_of()) is .Generic
+    }
+}

@@ -2523,5 +2523,24 @@ test "Darwin direct ld recipe cache bypasses empty cache_dir and BLOOD_VERIFY=1|
         write_rsp(mode_file, "b")?
         let .Some(tc) = discover_darwin_ld_toolchain_cached_for("$dir/pos-cache", brew, MACOS_ARM64, env) else { assert false; return }
         assert (link_flag_value(tc.exe_prefix, "-syslibroot") ?? "") == sdk
+}
+}
+
+test "ARMv7 LTO keeps the direct LLD recipe that places EABI attributes before the CRT" {
+    for mode in [LtoMode.Thin, LtoMode.Full] {
+        let plan = LinkPlan {
+            objects: ["arm.o"], out_path: "app", target: LINUX_ARMV7, purpose: .Release,
+            lto_cpu: "cortex-a9", lto_features: "+vfp3,+neon,+d32",
+            knobs: LinkKnobs { lto: mode, opt: .Some(.O2) }
+        }
+        let tc = p1c_elf_tc()
+        let .Some(args) = elf_direct_lld_argv(tc, plan, LinkInputs {}, "in.rsp", "app.tmp", .Lld, "app.ver") else { assert false; return }
+        assert args.contains("-plugin-opt=thinlto") == (mode is .Thin)
+        assert args.contains("-plugin-opt=O2")
+        assert args.contains("-mcpu=cortex-a9") && args.contains("-mattr=+vfp3,+neon,+d32")
+        let driver = link_argv(plan, LinkInputs {}, "in.rsp", "app.tmp", .Lld)
+        assert driver.contains(if mode is .Thin { "-flto=thin" } else { "-flto=full" })
+        let custom = LinkInputs { ld_flags: ["-flto=thin"] }
+        assert elf_direct_lld_argv(tc, plan, custom, "in.rsp", "app.tmp", .Lld, "app.ver") is .None
     }
 }

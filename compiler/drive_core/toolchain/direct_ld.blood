@@ -1482,7 +1482,7 @@ priv fn elf_direct_lld_argv_core(
 ) -> Option<Vec<str>> {
     // A leading - on out_tmp is normalized with safe_arg_path; a leading @ still names a response file, so bail to Clang.
     if out_tmp.starts_with("@") || link_inputs_refused(inputs) is .Some(_) { return Option.None }
-    let driver_argv = link_argv_with_ver(plan, inputs, rsp, out_tmp, lld, plan.knobs, ver_path)
+    let driver_argv = link_argv_for_linker(plan, inputs, rsp, out_tmp, lld, plan.knobs, ver_path, true)
     let Option.Some(translated) = unwrap_posix_driver_ld_argv(driver_argv, "@${rsp}") else { return Option.None }
     for t in translated { if t.starts_with("@") { return Option.None } }
     let (search, rest) = link_split_search_args(move translated)

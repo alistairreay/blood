@@ -20,6 +20,7 @@ pub enum SimdIsa {
     X86Avx2,
     X86Avx512Bw,
     WasmSimd128,
+    Armv7Neon,
 }
 
 @derive(Eq, Copy)
@@ -973,9 +974,82 @@ pub fn simd_isa_for(target: LlvmTarget, cc_flags: [str]) -> SimdIsa {
     match target {
         LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android | LlvmTarget.Aarch64Windows => simd_isa_arm(cc_flags, ArmBaseline.Generic)
         LlvmTarget.X86_64Linux | LlvmTarget.X86_64MacOs | LlvmTarget.X86_64Windows => simd_isa_x86(cc_flags)
-        .Armv7Linux => .Generic
+        .Armv7Linux => if armv7_profile(cc_flags).neon { .Armv7Neon } else { .Generic }
         LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => simd_isa_wasm(cc_flags)
         _ => SimdIsa.Generic,
+    }
+}
+
+/// The only two floating-point profiles supported by the ARMv7 hard-float target.
+/// Keep CPU tuning separate from the register file. A bare target defaults to D16.
+pub struct Armv7Profile {
+    pub cpu: str = "cortex-a9"
+    pub neon: bool = false
+}
+
+priv fn armv7_cpu_name(cpu: str) -> bool {
+    match cpu {
+        "cortex-a5" | "cortex-a7" | "cortex-a8" | "cortex-a9" | "cortex-a12" | "cortex-a15" | "cortex-a17" | "krait" => true
+        _ => false
+    }
+}
+
+/// A restricting override wins, including when a CPU choice would normally imply NEON.
+/// Never inherit ARMv8 or VFPv4 extensions from CPU defaults or arbitrary feature strings.
+pub fn armv7_profile(flags: [str]) -> Armv7Profile {
+    let args = scan_cc_flags(flags)
+    let p = Armv7Profile {}
+    let disabled = false
+    for f in args.driver {
+        if f.starts_with("-mcpu=") {
+            let (cpu, mods) = arm_split_spec(f[6..f.len()])
+            if armv7_cpu_name(cpu) {
+                p.cpu = cpu.clone()
+                p.neon = true
+            }
+            if mods is .Some(ext) && ext.split("+").contains("noneon") { disabled = true }
+        } else if f.starts_with("-mfpu=") {
+            if f == "-mfpu=neon-vfpv3" || f == "-mfpu=neon" { p.neon = true }
+            else { disabled = true }
+        } else if f == "-mno-neon" || f == "-mgeneral-regs-only" || (f.starts_with("-mfloat-abi=") && f != "-mfloat-abi=hard") {
+            disabled = true
+        }
+    }
+    for e in args.overrides {
+        if e.toggle is .Enable && e.feat == "neon" { p.neon = true }
+        if e.toggle is .Disable && (e.feat == "neon" || e.feat == "d32" || e.feat == "vfp3" || e.feat == "vfp3d16") { disabled = true }
+        if e.toggle is .Enable && e.feat == "soft-float" { disabled = true }
+    }
+    if disabled { p.neon = false }
+    p
+}
+
+/// Parse only ARMv7 CPU and FPU choices here. Never forward a shell fragment to clang.
+pub fn armv7_override(value: str) -> Option<Armv7Profile> {
+    let flags: Vec<str> = []
+    for tok in value.trim().split(" ") {
+        match tok {
+            "" | "generic" | "none" => ()
+            "neon" | "+neon" => flags.push("-mfpu=neon-vfpv3")
+            "+noneon" | "-neon" => flags.push("-mno-neon")
+            "-mfpu=neon-vfpv3" | "-mfpu=neon" | "-mfpu=vfpv3-d16" | "-mno-neon" | "-mfloat-abi=hard" => flags.push(tok.clone())
+            _ => {
+                let raw = if tok.starts_with("-mcpu=") { tok[6..tok.len()].clone() } else { tok.clone() }
+                let (cpu, mods) = arm_split_spec(raw)
+                if !armv7_cpu_name(cpu) { return .None }
+                if mods is .Some(ext) && ext != "neon" && ext != "noneon" { return .None }
+                flags.push("-mcpu=$raw")
+            }
+        }
+    }
+    .Some(armv7_profile(flags.view_of()))
+}
+
+pub fn Armv7Profile.attrs(p: Armv7Profile) -> TargetCpuAttrs {
+    let fp = if p.neon { "+vfp3,+vfp3sp,+d32,+neon" } else { "-vfp3,-vfp3sp,-d32,-neon" }
+    TargetCpuAttrs {
+        cpu: p.cpu.clone(),
+        features: "+vfp2,+vfp2sp,+vfp3d16,+vfp3d16sp,+fp64,$fp,-vfp4,-vfp4d16,-vfp4sp,-vfp4d16sp,-fp-armv8,-fp16,-fullfp16,-fp16fml,-hwdiv,-hwdiv-arm,-crypto,-sha2,-aes,-crc,-dotprod",
     }
 }
 
@@ -1203,7 +1277,10 @@ priv fn target_crypto_state(target: LlvmTarget, attrs: TargetCpuAttrs) -> Target
     if is_x86_64_target(target) { return eval_x86_crypto(attrs) }
     if target_is_arm64(target) { return eval_arm_crypto(attrs) }
     if target_is_wasm(target) { return eval_wasm_crypto(attrs) }
-    TargetCryptoState {}
+    TargetCryptoState {
+        ssse3: false, avx2: false, aes: false, clmul: false, sha1: false,
+        sha256: false, sha3: .Disabled, sha512: false, wasm_simd128: false,
+    }
 }
 
 pub const TARGET_FEATURE_AVX512_V4: u16 = 1u16

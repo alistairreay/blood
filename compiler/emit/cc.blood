@@ -704,7 +704,12 @@ pub fn link_plan_for(plan: blood.drive_core.LinkPlan, cc: CcIdentity, objs_dir: 
         }
     } else {
         let cache = if tcc.trust is .Unverified { Option<str>.None } else { plan.thinlto_cache_dir.clone() }
-        (cache, plan.wasm_lto_features.clone(), plan.lto_cpu.clone(), plan.lto_features.clone())
+        if plan.target.arch() is .Armv7 {
+            let attrs = emit_target_cpu_attrs(tcc)
+            (cache, plan.wasm_lto_features.clone(), attrs.cpu, attrs.features)
+        } else {
+            (cache, plan.wasm_lto_features.clone(), plan.lto_cpu.clone(), plan.lto_features.clone())
+        }
     }
     blood.drive_core.LinkPlan {
         thinlto_cache_dir,

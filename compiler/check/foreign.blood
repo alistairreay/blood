@@ -355,8 +355,7 @@ priv fn foreign_ty_is_ctx(env: blood.Sigs, row: u32, types: blood.Types, ty: blo
         && fields[0].align == 0 && fields[0].name == "ffi_ctx"
 }
 
-/// The `std.ffi` word types whose C width is the target's, by name: `CLong` .. `COff`.
-/// Whether `origin` names one of `std.ffi.CLong` .. `COff`.
+/// The C width kind and signedness of a sealed `std.ffi` integer, independent of the target.
 pub fn foreign_target_int_origin(origin: blood.NominalOrigin) -> Option<(compiler.CTargetIntKind, bool)> {
     if origin == blood.STD_FFI_CLONG_ORIGIN { .Some((compiler.CTargetIntKind.Long, true)) }
     else if origin == blood.STD_FFI_CULONG_ORIGIN { .Some((compiler.CTargetIntKind.Long, false)) }
@@ -364,6 +363,8 @@ pub fn foreign_target_int_origin(origin: blood.NominalOrigin) -> Option<(compile
     else if origin == blood.STD_FFI_CSSIZE_ORIGIN { .Some((compiler.CTargetIntKind.Size, true)) }
     else if origin == blood.STD_FFI_CNFDS_ORIGIN { .Some((compiler.CTargetIntKind.Nfds, false)) }
     else if origin == blood.STD_FFI_COFF_ORIGIN { .Some((compiler.CTargetIntKind.Off, true)) }
+    else if origin == blood.STD_FFI_CI64_ORIGIN { .Some((compiler.CTargetIntKind.Exact64, true)) }
+    else if origin == blood.STD_FFI_CU64_ORIGIN { .Some((compiler.CTargetIntKind.Exact64, false)) }
     else { .None }
 }
 

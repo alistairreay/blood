@@ -1363,9 +1363,9 @@ pub enum CParam {
     SlicePtr { writable: bool, nullable: bool },
 }
 
-/// The C integers whose width is the target's: `long`, `size_t`, `nfds_t`, `off_t`.
+/// C integer widths resolved at Emit. `Exact64` keeps all 64 bits on every target.
 @derive(Eq, bind.Pack, Copy)
-pub enum CTargetIntKind { Long, Size, Nfds, Off }
+pub enum CTargetIntKind { Long, Size, Nfds, Off, Exact64 }
 
 @derive(bind.Pack, Copy, compiler.BirIds)
 pub enum CRet {

@@ -30,51 +30,8 @@ priv fn syntax_scan_quote_run(mut lexer: Lexer, bytes: [u8], from: u64, n: u64, 
     Run { end: scan.end, tone: .StringLit }
 }
 
-/// Returns true when `quote` (`'` or `"`) at `at` may open a YAML/TOML quoted scalar or key:
-/// immediately after a matching quote (continuing `'it''s'` or `'''`/`"""` runs), at start of line,
-/// after optional horizontal whitespace following `=` (not `==`), `,`, `[`, `{`, `.`, or `:` (with
-/// whitespace or immediately after a quoted key), or after space-separated `-`/`?` markers.
-/// Stops at the first other byte, so total work across all quotes on a line stays bounded by `bytes.len()`.
-priv fn is_config_quote_start(bytes: [u8], at: u64, quote: u8) -> bool {
-    if at > 0 && bytes[at - 1] == quote { return true }
-    let cursor = at
-    let saw_space = false
-    let saw_dash = false
-    let saw_question = false
-    while cursor > 0 {
-        cursor -= 1
-        let byte = bytes[cursor]
-        if byte == ' ' || byte == '\t' {
-            saw_space = true
-            continue
-        }
-        if byte == '\n' || byte == '\r' { return true }
-        if byte == '{' || byte == '[' || byte == ',' { return !saw_dash }
-        if byte == '.' { return !saw_dash && !saw_question }
-        if byte == '=' {
-            return !saw_dash && !saw_question && (cursor == 0 || bytes[cursor - 1] != '=')
-        }
-        if byte == ':' {
-            if saw_dash || saw_question { return false }
-            return saw_space || (cursor > 0 && (bytes[cursor - 1] == '"' || bytes[cursor - 1] == '\''))
-        }
-        if byte == '-' && saw_space {
-            saw_space = false
-            saw_dash = true
-            continue
-        }
-        if byte == '?' && saw_space && !saw_question {
-            saw_space = false
-            saw_question = true
-            continue
-        }
-        return false
-    }
-    true
-}
-
-/// Consumes consecutive `quote` bytes that cannot open a `Lang.Config` string as `.Plain`,
-/// so a trailing quote in `don''t` or `a""b` is not treated as continuing a closed string.
+/// Consumes consecutive `quote` bytes glued to a preceding `Lang.Config` word byte as `.Plain`,
+/// so a trailing quote in `don''t` or `a""b` does not open a string.
 priv fn config_plain_quote_run(bytes: [u8], at: u64, n: u64, quote: u8) -> Run {
     let end = at + 1
     while end < n && bytes[end] == quote { end += 1 }

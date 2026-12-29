@@ -4789,34 +4789,28 @@ test "configuration single-quoted strings stay literal while double-quoted strin
     assert text_is(double_quoted, first.view_of(), "# done", .Comment)
 }
 
-test "configuration quotes inside plain scalars stay plain and keep trailing comments" {
+test "configuration quotes glued to words stay plain and keep trailing comments" {
     let first = []
     let second = []
     let plain_cases = [
         ("title: Don't cache # note", "'"),
         ("- Don't cache # note", "'"),
         ("size: 5\" disk # note", "\""),
+        ("name: café's # note", "'"),
         ("msg: don''t stop # note", "''"),
         ("msg: a\"\"b # note", "\"\""),
-        ("msg: say 'hi # note", "'"),
-        ("msg: foo - 'bar # note", "'"),
-        ("msg: why? 'cause # note", "'"),
-        ("msg: prefix:'s # note", "'"),
-        ("[- 'val] # note", "'"),
-        ("-- 'val # note", "'"),
-        ("left == 'right # note", "'"),
+        ("msg: foo_'bar # note", "'"),
+        ("msg: foo-'bar # note", "'"),
     ]
     for (line, quote_text) in plain_cases {
         assert_line_normal("yaml", line, mut first, mut second)
         assert text_is(line, first.view_of(), quote_text, .Plain)
         assert text_is(line, first.view_of(), "# note", .Comment)
-        for sp in first.view_of() {
-            assert !(sp.tone is .StringLit)
-        }
+        assert !has_tone(first.view_of(), .StringLit)
     }
 }
 
-test "configuration quotes still open at scalar and key starts" {
+test "configuration quotes still open after delimiters, node properties, and spaces" {
     let first = []
     let second = []
     let yaml_cases = [
@@ -4828,9 +4822,22 @@ test "configuration quotes still open at scalar and key starts" {
         ("{? 'ek': 'ev'} # ok", "'ek'"),
         ("{\"k\":\"v\"} # ok", "\"v\""),
         ("{'k':'v'} # ok", "'v'"),
+        ("{\"a\" :\"b\"} # ok", "\"b\""),
+        ("{[1]:'v'} # ok", "'v'"),
+        (": - 'b' # ok", "'b'"),
         ("['a', \"b\"] # ok", "\"b\""),
         ("{k: 'v'} # ok", "'v'"),
         ("a: 1\n  'next': 2 # ok", "'next'"),
+        ("color: !!str \"#fff\" # ok", "\"#fff\""),
+        ("a: !!str '123' # ok", "'123'"),
+        ("a: !Sub 'foo # bar' # ok", "'foo # bar'"),
+        ("a: &anchor 'hello # world' # ok", "'hello # world'"),
+        ("a: !<tag:yaml.org,2002:str> 'x # y' # ok", "'x # y'"),
+        ("--- \"hello # world\" # ok", "\"hello # world\""),
+        ("msg: split on \",\" # ok", "\",\""),
+        ("run: cut -d \",\" f # ok", "\",\""),
+        ("msg: replace \".\" here # ok", "\".\""),
+        ("run: echo \"k=\" # ok", "\"k=\""),
     ]
     for (line, lit) in yaml_cases {
         assert_line_normal("yaml", line, mut first, mut second)
@@ -4843,12 +4850,13 @@ test "configuration quotes still open at scalar and key starts" {
     let tight = "k=\"v\" # ok"
     assert_line_normal("toml", tight, mut first, mut second)
     assert_text_tones(tight, first.view_of(), [("\"v\"", .StringLit), ("# ok", .Comment)])
-    let triple_sq = "s = '''hi''' # ok"
-    assert_line_normal("toml", triple_sq, mut first, mut second)
-    assert_text_tones(triple_sq, first.view_of(), [("''", .StringLit), ("'hi'", .StringLit), ("# ok", .Comment)])
-    let triple_dq = "s = \"\"\"hi\"\"\" # ok"
-    assert_line_normal("toml", triple_dq, mut first, mut second)
-    assert_text_tones(triple_dq, first.view_of(), [("\"\"", .StringLit), ("\"hi\"", .StringLit), ("# ok", .Comment)])
+    for triple in ["s = '''hi''' # ok", "s = \"\"\"hi\"\"\" # ok"] {
+        assert_line_normal("toml", triple, mut first, mut second)
+        assert_span_at(first.view_of(), 4, 6, .StringLit)
+        assert_span_at(first.view_of(), 6, 10, .StringLit)
+        assert_span_at(first.view_of(), 10, 12, .StringLit)
+        assert text_is(triple, first.view_of(), "# ok", .Comment)
+    }
 }
 
 test "configuration property keys ignore colon and equals in values and comparisons" {

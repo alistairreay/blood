@@ -943,6 +943,16 @@ priv fn drive_route_with_db_origin(mut disk: blood.drive_core.Disk, args: Vec<st
     let format = inv.format
     let profile = inv.profile.clone()
     let scope = cmd_style_scope(inv.cmd)
+    // Resolve the CLI override before any cache, worker or toolchain lookup. Restore
+    // the caller's environment for in-process invocations.
+    let prior_cpu = provide { std.sys.SystemEnv } { std.sys.Env.var("BLOOD_CPU") }
+    if inv.cpu is .Some(cpu) { blood.drive_core.host_set_knob("CPU", cpu) }
+    defer {
+        if inv.cpu is .Some {
+            if prior_cpu is .Some(old) { blood.drive_core.host_set_knob("CPU", old) }
+            else { blood.drive_core.host_unsetenv("BLOOD_CPU") }
+        }
+    }
     let route = drive_route_of(mut disk, inv)
     let executed_ok = !(route is .Refused)
     let out = drive_run_parsed(mut disk, inv, identity, route, t_entry)

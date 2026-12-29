@@ -1145,7 +1145,7 @@ priv fn x86_cvtt_mode(c: FnCtx, len: u32) -> Option<X86CvttMode> {
         return match fn_simd_isa(c.simd_isa, c.simd_features) {
             .X86Avx2 | .X86Avx512Bw => if len >= 8 { .Some(.Avx) } else { .Some(.Sse2) }
             .X86Ssse3 => .Some(.Sse2)
-            .Generic | .Neon | .NeonCrypto | .WasmSimd128 => .None
+            .Generic | .Armv7Neon | .Neon | .NeonCrypto | .WasmSimd128 => .None
         }
     }
     if split_cpu_spec(cpu).1 is .Some { return .None }

@@ -9318,11 +9318,27 @@ test "emit_cc_clang_identity_with rejects explicit LTO/PGO on non-Clang driver b
     }
 }
 
-test "linux-armv7 selects Cortex-A9 hard float without AArch64 features" {
+test "linux-armv7 keeps D16 and opt-in NEON distinct across clang, IR and object keys" {
     let triple = "armv7-unknown-linux-gnueabihf"
-    let flags = emit_cc_flags_for_cpu(.Release, triple, "", .Off)
-    assert flags.contains("-mcpu=cortex-a9")
-    assert flags.contains("-mfpu=neon-vfpv3") && flags.contains("-mfloat-abi=hard")
-    let opts = emit_llvm_options(CcIdentity { version: "clang", target: triple, flags })
-    assert opts.elf && opts.cpu == "cortex-a9" && opts.features == ""
+    let base = CcIdentity { version: "clang", target: triple.clone(), flags: emit_cc_flags_for_cpu(.Release, triple, "", .Thin) }
+    for ov in ["", "none", "generic", "cortex-a9+noneon", "-mcpu=cortex-a9 -mfpu=vfpv3-d16", "cortex-a9 -mno-neon"] {
+        let flags = emit_cc_flags_for_cpu(.Release, triple, ov, .Thin)
+        assert flags.contains("-mfpu=vfpv3-d16") && !flags.contains("-mfpu=neon-vfpv3")
+        assert flags.contains("-mfloat-abi=hard")
+        assert compiler.simd_isa_for(.Armv7Linux, flags.view_of()) is .Generic
+        let opts = emit_llvm_options(CcIdentity { version: "clang", target: triple.clone(), flags })
+        assert opts.elf && opts.cpu == "cortex-a9"
+        assert opts.features.contains("+vfp3d16") && opts.features.contains("-d32,-neon")
+    }
+    for ov in ["cortex-a9", "cortex-a9+neon", "neon", "-mcpu=cortex-a9 -mfpu=neon-vfpv3", "cortex-a8"] {
+        assert cc_cross_arch_cpu_override_ok(triple, ov)
+        let flags = emit_cc_flags_for_cpu(.Release, triple, ov, .Thin)
+        assert flags.contains(if ov == "cortex-a8" { "-mcpu=cortex-a8" } else { "-mcpu=cortex-a9" })
+        assert flags.contains("-mfpu=neon-vfpv3") && !flags.contains("-mfpu=vfpv3-d16")
+        assert compiler.simd_isa_for(.Armv7Linux, flags.view_of()) is .Armv7Neon
+        let cc = CcIdentity { version: "clang", target: triple.clone(), flags }
+        assert emit_target_cpu_attrs(cc).features.contains("+d32,+neon")
+        assert !cc_identity_digest(cc).eq(cc_identity_digest(base))
+    }
+    assert !cc_cross_arch_cpu_override_ok(triple, "apple-m1")
 }

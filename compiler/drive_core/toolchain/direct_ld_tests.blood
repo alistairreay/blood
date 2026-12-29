@@ -2343,3 +2343,22 @@ test "direct ld dry-run probe enforces single job line, strict UTF-8, cap, and c
         assert DARWIN_LD_CACHE_VERSION == "darwin-ld.v3"
     }
 }
+
+test "ARMv7 LTO keeps the direct LLD recipe that places EABI attributes before the CRT" {
+    for mode in [LtoMode.Thin, LtoMode.Full] {
+        let plan = LinkPlan {
+            objects: ["arm.o"], out_path: "app", target: LINUX_ARMV7, purpose: .Release,
+            lto_cpu: "cortex-a9", lto_features: "+vfp3,+neon,+d32",
+            knobs: LinkKnobs { lto: mode, opt: .Some(.O2) }
+        }
+        let tc = p1c_elf_tc()
+        let .Some(args) = elf_direct_lld_argv(tc, plan, LinkInputs {}, "in.rsp", "app.tmp", .Lld, "app.ver") else { assert false; return }
+        assert args.contains("-plugin-opt=thinlto") == (mode is .Thin)
+        assert args.contains("-plugin-opt=O2")
+        assert args.contains("-mcpu=cortex-a9") && args.contains("-mattr=+vfp3,+neon,+d32")
+        let driver = link_argv(plan, LinkInputs {}, "in.rsp", "app.tmp", .Lld)
+        assert driver.contains(if mode is .Thin { "-flto=thin" } else { "-flto=full" })
+        let custom = LinkInputs { ld_flags: ["-flto=thin"] }
+        assert elf_direct_lld_argv(tc, plan, custom, "in.rsp", "app.tmp", .Lld, "app.ver") is .None
+    }
+}

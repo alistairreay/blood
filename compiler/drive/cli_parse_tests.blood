@@ -1390,6 +1390,7 @@ priv fn sample_argv_for_flag(verb: str, flag: str) -> Vec<str> {
         if flag == "--emit-header" { return ["build", "app.main", "-o", "out", "--cdylib", "--emit-header", "a.h"] }
         if flag == "--rt-prefix" { return ["build", "app.main", "-o", "out", "--cdylib", "--rt-prefix", "app"] }
         if flag == "--state-type" { return ["build", "app.main", "-o", "out", "--state-type", "app.S"] }
+        if flag == "--cpu" { return ["build", "app.main", "--cpu", "generic"] }
         if flag == "--target" { return ["build", "app.main", "-o", "out", "--target", "x86_64-unknown-linux-gnu"] }
         return ["build", "app.main", "-o", "out", flag.clone()]
     }
@@ -3747,4 +3748,13 @@ test "cli_parse: blood test --trace help documents TEST|TOKEN and switch require
         }
         _ => assert false
     }
+}
+
+test "build --cpu preserves the canonical target and never specializes --std-store" {
+    let inv = pa(["build", "app.main", "--target", "linux-armv7", "--cpu", "cortex-a9"])?
+    assert inv.cpu is .Some("cortex-a9")
+    assert inv.cmd is .Build { target: "linux-armv7", .. }
+    assert pa(["build", "app.main", "--cpu=generic"])?.cpu is .Some("generic")
+    assert (try pa(["build", "--std-store", "dir", "--cpu", "neon"])) is .Err
+    assert (try pa(["build", "app.main", "--cpu", "generic", "--cpu", "neon"])) is .Err
 }

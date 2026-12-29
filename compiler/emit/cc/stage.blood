@@ -407,6 +407,11 @@ priv fn emit_llvm_options_at(cc: CcIdentity, forced: Option<i32>) -> ObjOptions 
     }
     let features = driver_features
     emit_push_feature(mut features, xclang_features)
+    if spec_opt is .Some(s) && s.arch() is .Armv7 {
+        let attrs = compiler.armv7_profile(flags_view).attrs()
+        cpu = attrs.cpu.clone()
+        features = attrs.features.clone()
+    }
     if forced is Option.Some { value: f } { level = f }
     let elf = match pt_opt {
         Option.Some { value: pt } => pt.is_elf()

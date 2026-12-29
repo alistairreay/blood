@@ -3615,3 +3615,15 @@ test "Parsed.clear_lazy allows flat DFA routing while keeping lazy prog spans" {
     greedy.clear_lazy()
     assert !greedy.has_lazy
 }
+
+test "folded ASCII leads retain branch suffixes and stop before Unicode fold twins" {
+    let p = parse_runtime("(?i)(error|warn) 10[.]0[.]0[.][0-9]+")?
+    assert p.info().lead_literals.len() == 0
+    assert lits_eq(p.ascii_folded_leads(), ["error 10.0.0.", "warn 10.0.0."])
+    assert lits_eq(parse_runtime("(?i:Ab|Cd)EF")?.ascii_folded_leads(), ["abef", "cdef"])
+    assert lits_eq(parse_runtime("(?i)absk")?.ascii_folded_leads(), ["ab"])
+    for pat in ["(?i)(key|warn)", "(?i)(set|error)", "(?i)(a|)", "(?i)(ab)?", "(?i)Σ"] {
+        assert parse_runtime(pat)?.ascii_folded_leads().len() == 0
+    }
+    assert lits_eq(parse_runtime("(?i-u)(key|set)")?.ascii_folded_leads(), ["key", "set"])
+}

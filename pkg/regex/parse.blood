@@ -236,13 +236,21 @@ pub fn analyze_options(pattern: str, fold: bool) -> PatternInfo fails { Refused 
     Parsed.info(parse_with_mode(pattern, empty_unicode(), true, BudgetMode.Runtime, Flags { icase: true, unicode: true }, false, false)?)
 }
 
+/// Lowercase ASCII prefixes for candidate scanning. Every match starts with
+/// one of these prefixes under ASCII folding, or the list is empty. Always
+/// verify candidates with the original matcher, since exact letters also fold
+/// here. Unicode classes with a third scalar stop the prefix at that point.
+pub fn Parsed.ascii_folded_leads(parsed: Parsed) -> Vec<str> {
+    extract_lead_literals(parsed, .AsciiFold)
+}
+
 /// Structural properties derived directly from an already-parsed `Parsed` tree.
 pub fn Parsed.info(parsed: Parsed) -> PatternInfo {
     PatternInfo {
         has_upper_literal: parsed.has_upper,
         allows_ascii_fast: parsed.ascii_fast,
         can_match_newline: part_can_match_nl(parsed.parts, parsed.sets, parsed.root),
-        lead_literals: extract_lead_literals(parsed),
+        lead_literals: extract_lead_literals(parsed, .Exact),
         required_literals: extract_required_literals(parsed),
         anchored_start: parsed.anchored,
         literal_newline_at: parsed.literal_newline_at,

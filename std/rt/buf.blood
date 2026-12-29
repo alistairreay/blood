@@ -816,14 +816,14 @@ priv fn cache_give(k: u64, addr: u64, scrub: bool) {
 /// The dynamic loader's secure-execution decision survives a later privilege drop.
 @target(os: "linux", os: "macos")
 priv shareable extern service RtSecureEnv {
-    @target(os: "linux") priv fn getauxval(kind: u64) -> u64 = "getauxval";
+    @target(os: "linux") priv fn getauxval(kind: std.ffi.CULong) -> std.ffi.CULong = "getauxval";
     @target(os: "macos") priv fn issetugid() -> i32 = "issetugid";
 }
 
 priv fn rt_env_secure() -> bool {
     if std.os.target_os() == 0u8 {
         // AT_SECURE
-        provide { RtSecureEnv } { RtSecureEnv.getauxval(23u64) != 0u64 }
+        provide { RtSecureEnv } { RtSecureEnv.getauxval(std.ffi.CULong.from_u64(23)).to_u64() != 0u64 }
     } else if std.os.target_os() == 1u8 {
         provide { RtSecureEnv } { RtSecureEnv.issetugid() != 0i32 }
     } else { false }
@@ -3689,7 +3689,7 @@ priv shareable extern service RtProfStack {
         fp: u64, thr: std.ffi.CSize, mut attr: ProfPthreadAttr,
     ) -> i32;
     @target(os: "linux") @indirect fn call_attr_getstack(
-        fp: u64, mut attr: ProfPthreadAttr, mut base: u64, mut size: u64,
+        fp: u64, mut attr: ProfPthreadAttr, mut base: std.ffi.CSize, mut size: std.ffi.CSize,
     ) -> i32;
     @target(os: "linux") @indirect fn call_attr_destroy(fp: u64, mut attr: ProfPthreadAttr) -> i32;
 }
@@ -4469,11 +4469,13 @@ priv fn prof_thread_stack_bounds(tbl: u64, rptr: u64) -> (u64, u64) {
                 RtProfStack.call_getattr_np(get_fp, std.ffi.CSize.from_u64(thr), mut attr)
             };
             if ok == 0i32 {
-                let sbase: u64 = 0u64;
-                let ssz: u64 = 0u64;
+                let base = std.ffi.CSize.from_u64(0)
+                let size = std.ffi.CSize.from_u64(0)
                 let rc: i32 = provide { RtProfStack } {
-                    RtProfStack.call_attr_getstack(stk_fp, mut attr, mut sbase, mut ssz)
-                };
+                    RtProfStack.call_attr_getstack(stk_fp, mut attr, mut base, mut size)
+                }
+                let sbase = base.to_u64()
+                let ssz = size.to_u64()
                 let _ = provide { RtProfStack } { RtProfStack.call_attr_destroy(dst_fp, mut attr) };
                 if rc == 0i32 && sbase != 0u64 && ssz != 0u64 && sbase <= std.u64.MAX - ssz {
                     lo = sbase;

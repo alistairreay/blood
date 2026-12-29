@@ -577,7 +577,7 @@ priv shareable extern service NetVecSys {
     /// calls drop out-parameter writes on the error path, and Darwin/Linux can move bytes and
     /// report an error together.
     fn sendfile_raw(out_fd: i32, in_fd: i32, mut offset: std.ffi.COff, count: std.ffi.CSize) -> std.ffi.CSsize = "sendfile"
-    fn sendfile_large(out_fd: i32, in_fd: i32, mut offset: i64, count: std.ffi.CSize) -> std.ffi.CSsize = "sendfile64"
+    fn sendfile_large(out_fd: i32, in_fd: i32, mut offset: std.ffi.CI64, count: std.ffi.CSize) -> std.ffi.CSsize = "sendfile64"
 }
 
 /// Darwin scatter-gather `writev(2)` / `sendmsg(2)` (sockets carry `SO_NOSIGPIPE`) and raw `sendfile(2)` in
@@ -1387,7 +1387,10 @@ pub fn std.os.sendfile(
             let rc: i64 = provide { NetVecSys } {
                 let size = std.ffi.CSize.from_u64(count)
                 if std.rt.linux_ilp32() {
-                    NetVecSys.sendfile_large(sock_raw, file_raw, mut off, size).to_i64()
+                    let large = std.ffi.CI64.from_i64(off)
+                    let result = NetVecSys.sendfile_large(sock_raw, file_raw, mut large, size)
+                    off = large.to_i64()
+                    result.to_i64()
                 } else {
                     let native = std.ffi.COff.from_i64(off)
                     let result = NetVecSys.sendfile_raw(sock_raw, file_raw, mut native, size)

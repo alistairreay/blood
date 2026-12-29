@@ -311,7 +311,7 @@ priv fn linux_platform_cstr_arch_word(ptr: u64) -> u64 {
 priv fn linux_auxv_arch_word() -> u64 {
     if std.rt.linux_ilp32() { return 3 }
     if std.os.target() is .Linux {
-        let ptr = provide { RtSecureEnv } { RtSecureEnv.getauxval(LINUX_AT_PLATFORM) }
+        let ptr = provide { RtSecureEnv } { RtSecureEnv.getauxval(std.ffi.CULong.from_u64(LINUX_AT_PLATFORM)).to_u64() }
         linux_platform_cstr_arch_word(ptr)
     } else {
         0

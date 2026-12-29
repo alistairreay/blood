@@ -122,7 +122,7 @@ priv fn std.os.fstatat_cpath_raw(raw_dir: i32, p: RawCPath, mut st: std.sys.CSta
     if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
     provide { std.os.FdAtSys } {
         let _ = retry_eintr<i32>({ =>
-            if std.rt.linux_ilp32() {
+            if std.os.linux() && std.rt.linux_ilp32() {
                 try std.os.FdAtSys.fstatat_large_cpath(raw_dir, p, mut st, flags)
             } else {
                 try std.os.FdAtSys.fstatat_cpath(raw_dir, p, mut st, flags)

@@ -127,6 +127,9 @@ test "wasm32 @indirect C call rejects zero and addresses above u32::MAX" {
     let memo32 = emit_memo_for(m32, LlvmTarget.Wasm32Unknown)
     c32.target = LlvmTarget.Wasm32Unknown
     fe32.ptr_width = PtrWidth.B32
+    sig32.params[1] = .TargetInt { kind: .Exact64, signed: true }
+    sig32.params[2] = sig32.params[1]
+    sig32.ret = .TargetInt { kind: .Exact64, signed: true }
     let b32 = ""
     c_call(mut b32, mut fe32, c32, m32, mut memo32, 0, Option.None, sig32, args)?
     let z_at = b32.find("%hoz_0 = icmp eq i64 %r1, 0")?
@@ -1530,11 +1533,11 @@ test "missing-symbol @c_symbol traps via canonical stub instead of escaping to t
     let sig_direct_blk = CSignature { symbol: "_Block_copy", kind: FfiKind.Plain, params: [CParam.Handle { nullable: false }], ret: CRet.Handle { nullable: false }, errno: false, variadic_from: Option.None, callbacks: [] }
     let u64_p = CParam.Int { scalar: BirScalar.U64 }
     let u8_p = CParam.Int { scalar: BirScalar.U8 }
-    let i64_p = CParam.Int { scalar: BirScalar.I64 }
+    let i64_p = CParam.TargetInt { kind: .Exact64, signed: true }
     let sig_ind_i32 = CSignature { symbol: "indirect:kq", kind: FfiKind.Indirect, params: [u64_p], ret: CRet.Int { scalar: BirScalar.I32 }, errno: false, variadic_from: Option.None, callbacks: [] }
     let sig_ind_bool = CSignature { symbol: "indirect:ivar", kind: FfiKind.Indirect, params: [u64_p, u8_p], ret: CRet.Int { scalar: BirScalar.U8 }, errno: false, variadic_from: Option.None, callbacks: [] }
     let sig_ind_sret = CSignature { symbol: "indirect:sret", kind: FfiKind.Indirect, params: [u64_p], ret: CRet.StructVal { def: 2 }, errno: false, variadic_from: Option.None, callbacks: [] }
-    let sig_ind_i64 = CSignature { symbol: "indirect:blk", kind: FfiKind.Indirect, params: [u64_p, i64_p], ret: CRet.Int { scalar: BirScalar.I64 }, errno: false, variadic_from: Option.None, callbacks: [] }
+    let sig_ind_i64 = CSignature { symbol: "indirect:blk", kind: FfiKind.Indirect, params: [u64_p, i64_p], ret: CRet.TargetInt { kind: .Exact64, signed: true }, errno: false, variadic_from: Option.None, callbacks: [] }
 
     // 1. Linux lacks Darwin-only symbols: @c_symbol traps via missing_c_stub_call instead of ptrtoint.
     let (c, fe, memo, m): (FnCtx, FnEmitter, EmitMemo, BirModule) = cc_missing_addr_ctx(LlvmTarget.X86_64Linux)
@@ -1873,4 +1876,171 @@ test "b1176: emit_fn_unit keeps SSA name for CRet.Void Fieldless results (missin
         BodyGap { reason } => reason.contains("non-empty")
     }
     assert got_gap && out_bad.len == 0
+}
+
+/// The declaration collector and a standalone call must refuse the same slot before
+/// reading any operands, including when there is no declaration for an indirect call.
+priv fn assert_plain_word_gap(sig: CSignature, slot: str) fails { BodyGap } {
+    let m = empty_module()
+    let rows: Vec<EmitRow> = []
+    let host = emit_memo_for(m, .X86_64Linux)
+    collect_ccall_decls(m, mut host, .X86_64Linux, sig, mut rows)?
+    let name = if sig.kind is .Indirect { "@indirect" } else { sig.symbol.clone() }
+    for target in [LlvmTarget.Armv7Linux, .Wasm32Unknown, .Wasm32Wasi] {
+        let (c, fe, _, body, _) = indirect_ctx()
+        c.target = target
+        fe.ptr_width = .B32
+        let memo = emit_memo_for(body, target)
+        let out = ""
+        let decl_gap = try {
+            collect_ccall_decls(body, mut memo, target, sig, mut rows)?
+            ""
+        } catch { BodyGap { reason } => reason }
+        let call_gap = try {
+            c_call(mut out, mut fe, c, body, mut memo, 0, .None, sig, [])?
+            ""
+        } catch { BodyGap { reason } => reason }
+        assert decl_gap == call_gap
+        assert decl_gap.contains("$name $slot")
+        for text in ["32-bit C ABI", "size_t", "long", "uint64_t", "int64_t",
+            "std.ffi.CSize", "std.ffi.CSsize", "std.ffi.CLong", "std.ffi.CULong",
+            "std.ffi.Ptr", "std.ffi.CU64", "std.ffi.CI64"] {
+            assert decl_gap.contains(text)
+        }
+    }
+}
+
+test "B32 rejects ambiguous direct, variadic and indirect C words at both LLVM entry points" {
+    let fp = CParam.Int { scalar: .U64 }
+    let tag = CParam.Int { scalar: .I32 }
+    for scalar in [BirScalar.U64, .I64] {
+        let word = scalar_spelling(scalar)
+        let plain = CParam.Int { scalar }
+        for p in [plain, CParam.ScalarPtr { scalar, nullable: false }] {
+            let prefix = if p is .ScalarPtr { "mut " } else { "" }
+            assert_plain_word_gap(w32_raw_sig("probe", [p], .Void, .None), "parameter 0 uses plain $prefix$word")?
+            let indirect = w32_raw_sig("memcpy", [fp, tag, p], .Void, .None)
+            indirect.kind = .Indirect
+            assert_plain_word_gap(indirect, "parameter 2 uses plain $prefix$word")?
+        }
+        assert_plain_word_gap(w32_raw_sig("probe", [tag, plain], .Void, .Some(1)), "variadic parameter 1 uses plain $word")?
+        // syscall's table covers every physical slot, including the prototype's ellipsis.
+        assert_plain_word_gap(w32_raw_sig("syscall", [tag, plain], .Void, .Some(1)), "variadic parameter 1 uses plain $word")?
+        let ret = CRet.Int { scalar }
+        assert_plain_word_gap(w32_raw_sig("probe", [], ret, .None), "return type uses plain $word")?
+        let indirect = w32_raw_sig("malloc", [fp], ret, .None)
+        indirect.kind = .Indirect
+        assert_plain_word_gap(indirect, "return type uses plain $word")?
+    }
+}
+
+test "B32 exempts only known physical slots, live runtime helpers and foreign OS stubs" {
+    let u = CParam.Int { scalar: .U64 }
+    let i = CParam.Int { scalar: .I32 }
+    let addr = CRet.Int { scalar: .U64 }
+    let large = w32_raw_sig("mmap64", [u, u, i, i, i, .Int { scalar: .I64 }], addr, .None)
+    assert_plain_word_gap(large, "parameter 5 uses plain i64")?
+    for name in ["__blood_probe", "blood_rt_run_job", "blood_arg"] {
+        assert_plain_word_gap(w32_raw_sig(name.clone(), [u], addr, .None), "parameter 0 uses plain u64")?
+    }
+    let out = CParam.ScalarPtr { scalar: .U64, nullable: false }
+    assert_plain_word_gap(w32_raw_sig("malloc", [out], addr, .None), "parameter 0 uses plain mut u64")?
+    large.params[5] = .TargetInt { kind: .Exact64, signed: true }
+    assert_plain_word_gap(w32_raw_sig("read", [u, u, u], .Int { scalar: .I64 }, .None), "parameter 0 uses plain u64")?
+    assert_plain_word_gap(w32_raw_sig("free", [u], addr, .None), "return type uses plain u64")?
+    assert_plain_word_gap(w32_raw_sig("malloc", [u, u], addr, .None), "parameter 0 uses plain u64")?
+    for t in [LlvmTarget.Armv7Linux, .Wasm32Unknown, .Wasm32Wasi] {
+        for sig in w32_all_narrowed_c_sigs() { let _ = cc_decls_need_trap(t, sig)? }
+        let _ = cc_decls_need_trap(t, large)?
+        let _ = cc_decls_need_trap(t, w32_raw_sig("mmap", [u, u, i, i, i, u], addr, .None))?
+        let _ = cc_decls_need_trap(t, w32_raw_sig("read", [i, .Slice { writable: true }], .Int { scalar: .I64 }, .None))?
+        // A slice supplies mmap's hint and size, so the last source parameter is physical slot 5.
+        let _ = cc_decls_need_trap(t, w32_raw_sig("mmap", [.Slice { writable: true }, i, i, i, u], addr, .None))?
+        c_b32_check_plain_i64(t, w32_raw_sig("blood_rt_run_job", [u, u], .Void, .None))?
+        c_b32_check_plain_i64(t, w32_raw_sig("kqueue", [u], addr, .None))?
+        for kind in [FfiKind.Address, .Block, .MsgSend, .ClassAddMethod, .RuntimeArg] {
+            let sig = w32_raw_sig("special", [u], addr, .None)
+            sig.kind = kind
+            c_b32_check_plain_i64(t, sig)?
+        }
+    }
+}
+
+test "B32 never narrows an explicit 64-bit variadic operand at the ellipsis slot" {
+    let sig = w32_raw_sig("syscall", [.Int { scalar: .I32 }, .TargetInt { kind: .Exact64, signed: false }], .Void, .Some(1))
+    for target in [LlvmTarget.Armv7Linux, .Wasm32Unknown, .Wasm32Wasi] {
+        let (c, fe, _, m, _) = indirect_ctx()
+        c.target = target
+        c.f.reg_types[2] = m.types.len().to_u32()
+        m.types.push(ty_scalar(.I32))
+        fe.ptr_width = .B32
+        let memo = emit_memo_for(m, target)
+        let body = ""
+        c_call(mut body, mut fe, c, m, mut memo, 0, .None, sig, [cc_by(2), cc_by(3)])?
+        assert body.contains("call void (i32, ...) @syscall(i32 %r2, i64 %r3)")
+        assert !body.contains("trunc i64")
+    }
+}
+
+test "B32 indirect calls check the CSize word and retain exact 64-bit arguments and results under clang" {
+    for target in [LlvmTarget.Armv7Linux, .Wasm32Unknown, .Wasm32Wasi] {
+        let (c, fe, _, m, sig) = indirect_ctx()
+        c.target = target
+        fe.ptr_width = .B32
+        let memo = emit_memo_for(m, target)
+        sig.params[1] = .TargetInt { kind: .Size, signed: false }
+        sig.params[2] = .TargetInt { kind: .Exact64, signed: false }
+        sig.ret = .TargetInt { kind: .Exact64, signed: true }
+        let decls: Vec<EmitRow> = []
+        collect_ccall_decls(m, mut memo, target, sig, mut decls)?
+        assert decls.len() == 0
+        let body = ""
+        c_call(mut body, mut fe, c, m, mut memo, 0, .None, sig, [cc_by(1), cc_by(2), cc_by(3)])?
+        assert body.contains("icmp ugt i64 %r2, 4294967295")
+        assert body.contains("trunc i64 %r2 to i32")
+        assert !body.contains("trunc i64 %r3")
+        assert body.contains("call i64 (i32, i64) %cfp_")
+        assert body.contains(", i64 %r3)")
+
+        // Both out-words are 8 bytes in Blood. Only the size_t cell narrows for C.
+        let flags = RcFlags { needs_zero: false, borrowed: false }
+        c.f.slots = [
+            BirSlot { id: 0, name: "size", ty: 1, kind: .ParamInout },
+            BirSlot { id: 1, name: "wide", ty: 1, kind: .ParamInout },
+        ]
+        c.ownership.slots = [flags, flags]
+        fe.frame.slots = [.Ptr { name: "%size" }, .Ptr { name: "%wide" }]
+        fe.states = [.Init, .Init]
+        sig.params = [
+            .Int { scalar: .U64 },
+            .TargetIntPtr { kind: .Size, signed: false },
+            .TargetIntPtr { kind: .Exact64, signed: false },
+            .TargetInt { kind: .Long, signed: true },
+            .TargetInt { kind: .Long, signed: false },
+            .TargetInt { kind: .Size, signed: true },
+            .TargetInt { kind: .Nfds, signed: false },
+            .TargetInt { kind: .Off, signed: true },
+            .TargetInt { kind: .Exact64, signed: true },
+        ]
+        sig.ret = .Void
+        let planned = CallSlots { block: 0, inst: 0, next: 0 }
+        let allocs = ""
+        c_allocas(mut allocs, fe, mut planned, c, m, mut memo, sig)?
+        let outs = ""
+        c_call(mut outs, mut fe, c, m, mut memo, 0, .None, sig, [
+            cc_by(1), sp_at(0), sp_at(1), cc_by(2), cc_by(2), cc_by(2), cc_by(2), cc_by(2), cc_by(3),
+        ])?
+        assert allocs.contains("alloca i32, align 4")
+        assert allocs.contains("alloca i64, align 8")
+        assert outs.contains("zext i32 %spfin_")
+        assert outs.contains("store i64 %ctw_")
+        let off = if target is .Armv7Linux { "i32" } else { "i64" }
+        assert outs.contains("call void (ptr, ptr, i32, i32, i32, i32, $off, i64) %cfp_")
+        let ir = "target triple = \"${target_profile(target).triple()}\"\n"
+        ir.push("${fe_blame_sym(fe)} = private constant [2 x i8] c\"f\\00\"\n")
+        for site in fe.traps.sites { ir.push(site.text) }
+        ir.push("declare void @__blood_trap_assertion_failed(ptr) cold noreturn nounwind\n")
+        ir.push("define i64 @probe(i64 %r1, i64 %r2, i64 %r3, ptr %size, ptr %wide) #0 {\nentry:\n${allocs}${body}${outs}  ret i64 %r0\n}\n\n${UNIT_ATTRS}")
+        if std.os.linux() { provide { std.os.Libc } { ir_judge(ir_judge_cc(), "indirect_words", ir)? } }
+    }
 }

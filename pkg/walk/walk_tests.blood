@@ -4382,6 +4382,16 @@ test "walking a subdir under Always loads ancestor gitignores without a git repo
             roots: [std.path.OsPath.from_str(repo_sub)], gitignore: .Always, sorted: true,
         })
         assert same(collect_raw_files(mut rw_anc_git), repo_sub_kept)
+        // Multi-root Always walk reuses AncestorCache across nested .git boundaries.
+        let rw_multi: Walk = Walk.new(Options {
+            roots: [std.path.OsPath.from_str(repo_dir), std.path.OsPath.from_str(repo_sub)],
+            gitignore: .Always, sorted: true,
+        })
+        assert same(collect_raw_files(mut rw_multi), [
+            "sub/keep.ex", "sub/keep.outer", "sub/ok.txt", "top.ok",
+            "keep.ex", "keep.outer", "ok.txt",
+        ])
+        assert rw_multi.core.anc.git_excludes.len() >= 2
         let rw_anc_np: Walk = Walk.new(Options {
             roots: [std.path.OsPath.from_str(repo_sub)], gitignore: .Always,
             ignore: IgnoreOptions { no_ignore_parent: true }, sorted: true,

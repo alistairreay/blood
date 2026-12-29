@@ -138,3 +138,27 @@ test "Windows cc_program and cc_resolve_for_target resolve bare BLOOD_CC end to 
         assert cc_program() == "no-such-compiler"
     }
 }
+
+test "host driver accepts native wrappers and rejects incompatible prefixes and dumpmachine answers" {
+    for name in ["/work/cc/b2cc", "/work/cc/clang", "clang-23", "x86_64-linux-gnu-clang"] {
+        assert cc_host_name_ok(name, LINUX_X64)
+    }
+    for name in ["armv7-unknown-linux-gnueabihf-clang", "/bin/arm-linux-gnueabihf-gcc",
+        "aarch64-linux-gnu-clang", "x86_64-w64-mingw32-clang", "wasm32-wasi-clang"] {
+        assert !cc_host_name_ok(name, LINUX_X64)
+    }
+    for triple in ["x86_64-redhat-linux-gnu", "amd64-linux-gnu", "x86_64-pc-linux-gnu"] {
+        assert cc_host_machine_ok(triple, LINUX_X64)
+    }
+    for triple in ["arm-linux-gnueabihf", "armv7-linux-gnueabihf", "thumbv7-unknown-linux-gnueabihf"] {
+        assert cc_host_machine_ok(triple, LINUX_ARMV7)
+        assert !cc_host_machine_ok(triple, LINUX_X64)
+    }
+    assert cc_host_machine_ok("aarch64-linux-gnu", LINUX_ARM64)
+    assert cc_host_machine_ok("arm64-apple-darwin24.0", MACOS_ARM64)
+    assert cc_host_machine_ok("x86_64-pc-windows-msvc", WINDOWS_X64)
+    for triple in ["", "x86_64", "x86_64-pc-windows-msvc", "x86_64-linux-android28",
+        "bogus-linux-gnu", "amd64-linux-gnu junk", "wasm32-wasip1"] {
+        assert !cc_host_machine_ok(triple, LINUX_X64)
+    }
+}

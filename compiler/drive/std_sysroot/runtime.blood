@@ -385,7 +385,7 @@ fn k2_std_resolve_layer1_ref(
     if hc.trim() == "" { return .None }
     let provider_dir = blood.emit.dev_provider_cache_dir(true, objs_dir, host_cache, access)
     let l1_cache = blood.emit.dev_layer1_cache_dir(objs_dir, host_cache, access)
-    let cc_path = blood.drive_core.cc_program()
+    let cc_path = blood.drive_core.cc_host_program_for(blood.drive_core.host_target())
     if blood.emit.probe_dev_layer1_x64(lib.key, l1_cache, cc_path, target, identity.emitter) is .Some(hit) {
         let digest = blood.digest(blood.dev.LAYER1_EXPORTS_DOMAIN, blood.dev.layer1_encode_exports(hit.manifest).view_of())
         return .Some(blood.dev.Layer1Ref { dir: hit.dir, exports_digest: digest, from_std_store: false })
@@ -465,7 +465,7 @@ priv fn k2_std_dev_runtime_at_fd(
     }
     defer { let _ = try std.os.remove_all(work_rt) }
 
-    let cc_path = blood.drive_core.cc_program()
+    let cc_path = blood.drive_core.cc_host_program_for(blood.drive_core.host_target())
     let l1_cache = "$work_rt/layer1"
     let resolved = try {
         blood.emit.ensure_dev_layer1_x64(move prog, lib.key, l1_cache, cc_path, emitter, ingest_workers())?

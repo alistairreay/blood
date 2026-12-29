@@ -68,7 +68,7 @@ priv fn k2_std_archive_at_fd(
     let parsed_target = try { blood.drive_core.Target.parse_or_host(triple)? } catch {
         blood.drive_core.TargetInvalid.Unrecognized { text } => return .Err(blood.drive_core.unrecognized_target_message(text))
     }
-    let cc_path = blood.drive_core.cc_program_for(parsed_target)
+    let cc_path = blood.drive_core.cc_host_program_for(parsed_target)
     let .Some((slots_lo, slots_hi, rows_lo, rows_hi)) = std_sources_spans(sources_raw.view_of()) else {
         return .Err("invalid std.sources framing")
     }

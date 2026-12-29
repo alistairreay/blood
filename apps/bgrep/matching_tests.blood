@@ -3474,3 +3474,29 @@ test "case-folded character-class set ops and nested negations keep all matches"
         assert try { let _ = Engine.new(o_bad)?; false } catch { regex.Refused { from, .. } => from == want_from }
     }
 }
+
+test "folded alternation keeps a SIMD lead even with a shared required suffix" {
+    let pattern = "(error|warn) 10[.]0[.]0[.][0-9]+"
+    let opts = argv_opts(["-i", pattern.clone()])?
+    match Engine.new(opts)? {
+        .Regex { hints, hint_fold, hint_plan, slice, .. } => {
+            assert hints.len() == 2 && hint_fold && slice is .Tail
+            assert std.text.from_utf8_slice(hints[0].view_of())? == "error 10.0.0."
+            assert std.text.from_utf8_slice(hints[1].view_of())? == "warn 10.0.0."
+            assert hint_plan is .Some(plan) && !plan.each
+        }
+        _ => assert false
+    }
+    let sample = "INFO 10.0.0.9\nÉ WarN 10.0.0.x eRRoR 10.0.0.45\nwarn 10.0.0.2\n"
+    let matches = "a.txt:2:eRRoR 10.0.0.45\na.txt:3:warn 10.0.0.2\n"
+    assert whole_out(sample, argv_opts(["-io", pattern.clone()])?)? == matches
+    assert whole_out(sample, argv_opts(["-o", "(?i)$pattern"])?)? == matches
+}
+
+test "folded leads keep Unicode twins, byte mode and scoped exact suffixes distinct" {
+    let data = "Key3\nſet7\nKEY9\nSET3\n"
+    let pat = "(key|set)[0-9]"
+    assert whole_out(data, argv_opts(["-i", pat.clone()])?)? == "a.txt:1:Key3\na.txt:2:ſet7\na.txt:3:KEY9\na.txt:4:SET3\n"
+    assert whole_out(data, argv_opts(["-i", "--no-unicode", pat])?)? == "a.txt:3:KEY9\na.txt:4:SET3\n"
+    assert whole_out("aBX\nABx\nCdX\n", argv_opts(["(?i:ab|cd)X"])?)? == "a.txt:1:aBX\na.txt:3:CdX\n"
+}

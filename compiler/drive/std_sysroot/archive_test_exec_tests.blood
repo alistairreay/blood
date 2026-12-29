@@ -209,7 +209,7 @@ test "k2 std archive: seals deduplicated Dev/Test O0 archive and accelerates dev
 
         // 1. Dev O0 and Test O0 deduplicate to one archive alongside Release O1, O2, and O3 (4 total).
         let parsed_target = blood.drive_core.Target.parse_or_host(host)?
-        let cc_path = blood.drive_core.cc_program_for(parsed_target)
+        let cc_path = blood.drive_core.cc_host_program_for(parsed_target)
         let (_, spec_o1) = blood.emit.std_archive_resolve_cc(cc_path, host, .Release, .O1)?
         let (_, spec_o2) = blood.emit.std_archive_resolve_cc(cc_path, host, .Release, .O2)?
         let (_, spec_o3) = blood.emit.std_archive_resolve_cc(cc_path, host, .Release, .O3)?

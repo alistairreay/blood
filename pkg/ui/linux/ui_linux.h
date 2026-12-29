@@ -2,14 +2,32 @@
 // optional Wayland/X11/wgpu/HarfBuzz/AT-SPI header probes, ELF .deplibs, blood_linux_* smoke
 // entry points, and internal text/GPU/a11y renderer interfaces.
 #pragma once
-#if !defined(__clang__) && defined(__GNUC__)
+#if defined(__arm__)
+// Blood's layout aligns 128-bit simd<f32,4>/simd<u32,4> to 16 bytes on every target, while
+// AAPCS32 caps natural vector alignment at 8 bytes; match Blood's 16-byte struct alignment.
 #include <stdint.h>
 #define blood_f32x4_defined
+#define blood_u32x4_defined
+#if defined(__clang__)
+typedef float blood_f32x4 __attribute__((ext_vector_type(4), aligned(16)));
+typedef uint32_t blood_u32x4 __attribute__((ext_vector_type(4), aligned(16)));
+#elif defined(__GNUC__)
+typedef float blood_f32x4 __attribute__((vector_size(16), aligned(16)));
+typedef uint32_t blood_u32x4 __attribute__((vector_size(16), aligned(16)));
+#endif
+#endif
+#if !defined(__clang__) && defined(__GNUC__)
+#include <stdint.h>
+#ifndef blood_f32x4_defined
+#define blood_f32x4_defined
 typedef float blood_f32x4 __attribute__((vector_size(16)));
+#endif
 #define blood_f32x2_defined
 typedef float blood_f32x2 __attribute__((vector_size(8)));
+#ifndef blood_u32x4_defined
 #define blood_u32x4_defined
 typedef uint32_t blood_u32x4 __attribute__((vector_size(16)));
+#endif
 #ifdef __FLT16_MANT_DIG__
 #define blood_f16x4_defined
 typedef _Float16 blood_f16x4 __attribute__((vector_size(8)));
@@ -51,7 +69,8 @@ typedef uint16_t blood_f16x2 __attribute__((vector_size(4)));
       __has_include("third_party/text-input-unstable-v3-client-protocol.h")
 #    define UI_LINUX_HAS_TEXT_INPUT 1
 #  endif
-#  if !defined(UI_LINUX_HAS_WGPU) && __has_include(<webgpu/webgpu.h>) && __has_include(<webgpu/wgpu.h>)
+// Never on 32-bit ARM, where a cross build can find the host's own /usr/local/include/webgpu.
+#  if !defined(UI_LINUX_HAS_WGPU) && !defined(__arm__) && __has_include(<webgpu/webgpu.h>) && __has_include(<webgpu/wgpu.h>)
 #    define UI_LINUX_HAS_WGPU 1
 #  endif
 #  if !defined(UI_LINUX_HAS_TEXT) && __has_include(<fontconfig/fontconfig.h>) && \
@@ -77,6 +96,15 @@ typedef uint16_t blood_f16x2 __attribute__((vector_size(4)));
 #ifndef UI_LINUX_HAS_WGPU
 #  define UI_LINUX_HAS_WGPU 0
 #endif
+// GLES2 loads EGL and GL with dlopen, so it needs no headers or libraries at build time.
+#ifndef UI_LINUX_HAS_GLES2
+#  if defined(__linux__)
+#    define UI_LINUX_HAS_GLES2 1
+#  else
+#    define UI_LINUX_HAS_GLES2 0
+#  endif
+#endif
+#define UI_LINUX_HAS_GPU (UI_LINUX_HAS_WGPU || UI_LINUX_HAS_GLES2)
 #ifndef UI_LINUX_HAS_TEXT
 #  define UI_LINUX_HAS_TEXT 0
 #endif
@@ -213,8 +241,10 @@ typedef struct {
     uint32_t      xcb_window;
 } UiSurface;
 
-// GPU (wgpu_linux.c, for shell_linux.c): instanced quads, glyphs, strokes and images through the
-// WGSL port of mac/shaders.metal.inc, into a Vulkan swapchain or an offscreen target.
+// GPU, for shell_linux.c: instanced quads, glyphs, strokes and images into a swapchain or an
+// offscreen target. wgpu_linux.c holds the ui_gpu_* entry points and the wgpu (Vulkan) backend,
+// gles2_linux.c the OpenGL ES 2.0 one. BLOOD_UI_BACKEND=wgpu|gles2 forces one; otherwise wgpu is
+// tried first and GLES2 second.
 typedef struct UiGpu UiGpu;
 // Borrowed for this call only, on the presenting thread. Encode additional
 // commands here; the UI host owns submission and the target. Headless only. A hooked draw clears to transparent black.
@@ -222,6 +252,53 @@ typedef void (*UiLinuxPostPass)(void *ctx, void *device, void *encoder, void *ta
                                 uint32_t width, uint32_t height);
 bool ui_gpu_post_next(UiGpu *g, UiLinuxPostPass fn, void *ctx);
 uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx);
+
+// One renderer. Every entry is required, and is only called with a handle its own create returned;
+// each does what the ui_gpu_* function of the same name documents.
+typedef struct UiGpuBackend {
+    const char *name;
+    UiGpu   *(*create)(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
+    uint32_t (*max_dim)(const UiGpu *g);
+    void     (*enable_transparency)(UiGpu *g);
+    void     (*set_theme)(UiGpu *g, bool light);
+    void     (*resize)(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
+    void     (*retire_swapchain)(UiGpu *g);
+    uint64_t (*render_scene)(
+        UiGpu *g,
+        const TriInst *tris, uint32_t tri_count,
+        const QuadInst *quads, uint32_t quad_count,
+        const TextRun *runs, uint32_t run_count,
+        const uint8_t *text_bytes, uint64_t text_len,
+        const StrokeInst *strokes, uint32_t stroke_count,
+        const ImageInst *images, uint32_t image_count,
+        const ClipRect *clips, uint32_t clip_count,
+        float sidebar_w_pt
+    );
+    void     (*set_icon_run_prefix)(UiGpu *g, uint32_t count);
+    bool     (*register_face)(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+    uint32_t (*upload_image)(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
+    void     (*release_image)(UiGpu *g, uint32_t image);
+    UiText  *(*text)(UiGpu *g);
+    bool     (*save_png)(UiGpu *g, const char *path);
+    bool     (*post_next)(UiGpu *g, UiLinuxPostPass fn, void *ctx);
+    uint64_t (*read_pixels)(UiGpu *g, uint8_t *dst, uint64_t dst_cap);
+    void     (*destroy)(UiGpu *g);
+} UiGpuBackend;
+
+// The prefix of every backend's own handle struct: each has a UiGpu as its first member and sets
+// ops in create, so ui_gpu_* calls straight through g->ops.
+struct UiGpu {
+    const UiGpuBackend *ops;
+};
+
+// gles2_linux.c's backend. wgpu_linux.c refers to it weakly, so it links without that file.
+const UiGpuBackend *ui_gles2_backend(void);
+
+// ui_text_measure (wgpu_linux.c) caches faces and widths per UiText. A backend reports every
+// ui_text_register_face with its result, and forgets a UiText before destroying it. Both do nothing
+// in builds that do not measure with HarfBuzz directly.
+void ui_linux_measure_note_face(const UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight, bool registered);
+void ui_linux_measure_forget_text(const UiText *t);
 
 UiGpu   *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
 // The most pixels a side this GPU makes an image or a window; UI_MAX_IMAGE_DIM before there is one.

@@ -789,10 +789,11 @@ uint64_t blood_linux_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t
 // Opens the window; with UI_WINDOW_START_HIDDEN it stays unmapped (no buffer reaches a Wayland
 // surface, no map request an X11 one) until blood_linux_set_visible(host, 1).
 uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uint64_t title_len, uint64_t kind) {
-#if !UI_LINUX_HAS_WGPU
+#if !UI_LINUX_HAS_GPU
     // Report the missing renderer before a display connection can mask it.
-    fputs("ui linux: built without the wgpu-native v29 renderer; rebuild with webgpu/webgpu.h "
-          "and webgpu/wgpu.h on the include path. For a custom prefix use a BLOOD_CC wrapper "
+    fputs("ui linux: built without the wgpu-native v29 or the GLES2 renderer; rebuild with "
+          "webgpu/webgpu.h and webgpu/wgpu.h on the include path, or without "
+          "-DUI_LINUX_HAS_GLES2=0. For a custom prefix use a BLOOD_CC wrapper "
           "(see pkg/ui/README.md).\n", stderr);
     errno = ENOSYS;
     return 0;
@@ -1265,6 +1266,17 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
 // a private PUA face slot.
 #include "../ui_icons.h"
 
+static void *linux_alloc_aligned16(size_t bytes) {
+    if (bytes == 0u) return NULL;
+#if defined(__arm__)
+    void *p = NULL;
+    if (posix_memalign(&p, 16u, bytes) != 0) return NULL;
+    return p;
+#else
+    return malloc(bytes);
+#endif
+}
+
 static void *linux_ensure_buf(void *ptr, size_t *cap, size_t need, size_t elem_size) {
     if (need <= *cap) return ptr;
     if (need > SIZE_MAX / elem_size) return NULL;
@@ -1274,8 +1286,15 @@ static void *linux_ensure_buf(void *ptr, size_t *cap, size_t need, size_t elem_s
         next *= 2u;
     }
     if (next > SIZE_MAX / elem_size) next = need;
+#if defined(__arm__)
+    void *grown = linux_alloc_aligned16(next * elem_size);
+    if (!grown) return NULL;
+    if (ptr && *cap > 0u) memcpy(grown, ptr, (*cap) * elem_size);
+    free(ptr);
+#else
     void *grown = realloc(ptr, next * elem_size);
     if (!grown) return NULL;
+#endif
     *cap = next;
     return grown;
 }
@@ -1337,7 +1356,7 @@ static bool linux_filter_oob_caller_clips(
         for (uint32_t i = 0u; i < *qn; i++) if (inst_clip_ok((*quads)[i].flags, orig_cn)) keep++;
         if (keep < *qn) {
             if (keep > 0u) {
-                owned->quads = (QuadInst *)malloc((size_t)keep * sizeof(QuadInst));
+                owned->quads = (QuadInst *)linux_alloc_aligned16((size_t)keep * sizeof(QuadInst));
                 if (!owned->quads) return false;
                 uint32_t w = 0u;
                 for (uint32_t i = 0u; i < *qn; i++) if (inst_clip_ok((*quads)[i].flags, orig_cn)) owned->quads[w++] = (*quads)[i];
@@ -1351,7 +1370,7 @@ static bool linux_filter_oob_caller_clips(
         for (uint32_t i = 0u; i < *tn; i++) if (clip_ok((*tris)[i].meta[0], orig_cn)) keep++;
         if (keep < *tn) {
             if (keep > 0u) {
-                owned->tris = (TriInst *)malloc((size_t)keep * sizeof(TriInst));
+                owned->tris = (TriInst *)linux_alloc_aligned16((size_t)keep * sizeof(TriInst));
                 if (!owned->tris) return false;
                 uint32_t w = 0u;
                 for (uint32_t i = 0u; i < *tn; i++) if (clip_ok((*tris)[i].meta[0], orig_cn)) owned->tris[w++] = (*tris)[i];
@@ -1365,7 +1384,7 @@ static bool linux_filter_oob_caller_clips(
         for (uint32_t i = 0u; i < *in_n; i++) if (inst_clip_ok((*images)[i].flags, orig_cn)) keep++;
         if (keep < *in_n) {
             if (keep > 0u) {
-                owned->images = (ImageInst *)malloc((size_t)keep * sizeof(ImageInst));
+                owned->images = (ImageInst *)linux_alloc_aligned16((size_t)keep * sizeof(ImageInst));
                 if (!owned->images) return false;
                 uint32_t w = 0u;
                 for (uint32_t i = 0u; i < *in_n; i++) if (inst_clip_ok((*images)[i].flags, orig_cn)) owned->images[w++] = (*images)[i];
@@ -1379,7 +1398,7 @@ static bool linux_filter_oob_caller_clips(
         for (uint32_t i = 0u; i < *sn; i++) if (clip_ok((*strokes)[i].meta[0], orig_cn)) keep++;
         if (keep < *sn) {
             if (keep > 0u) {
-                owned->strokes = (StrokeInst *)malloc((size_t)keep * sizeof(StrokeInst));
+                owned->strokes = (StrokeInst *)linux_alloc_aligned16((size_t)keep * sizeof(StrokeInst));
                 if (!owned->strokes) return false;
                 uint32_t w = 0u;
                 for (uint32_t i = 0u; i < *sn; i++) if (clip_ok((*strokes)[i].meta[0], orig_cn)) owned->strokes[w++] = (*strokes)[i];
@@ -1834,7 +1853,8 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
     if (save_png && s->kind == UI_SURFACE_HEADLESS && s->gpu && !s->headless_daemon && s->png_path) {
         bool ok = ui_gpu_save_png(s->gpu, s->png_path);
         printf("saved PNG: %s (%s)\n", s->png_path, ok ? "ok" : "FAILED");
-        printf("ui headless run (Blood + owned wgpu-native Vulkan + FreeType R8 atlas):\n");
+        const char *gpu_name = (s->gpu && s->gpu->ops && s->gpu->ops->name) ? s->gpu->ops->name : "gpu";
+        printf("ui headless run (Blood + %s + FreeType R8 atlas):\n", gpu_name);
         printf("  last frame: %u quads, %u text runs, %u strokes, %u images, viewport %ux%u@%.0fx\n",
                s->last_quads, s->last_runs, s->last_strokes, s->last_images, s->w_pt, s->h_pt, (double)s->scale);
         printf("  frames: %u paint, %u relayout, %u rebuild\n", s->paint_n, s->relayout_n, s->rebuild_n);
@@ -1892,10 +1912,10 @@ uint64_t blood_linux_close(uint64_t host) {
 
 
 uint64_t blood_ui_capabilities(void) {
-#if !UI_LINUX_HAS_WGPU
+#if !UI_LINUX_HAS_GPU
     return 0uLL;
 #endif
-#if UI_LINUX_HAS_WGPU
+#if UI_LINUX_HAS_GPU
     uint64_t caps = UI_CAP_UI_SCALE;
     // Before open, only an X11-only session guarantees positioning. Window.open
     // also probes the selected backend in case Wayland falls back to X11.
@@ -1928,7 +1948,7 @@ uint64_t blood_ui_now_ns(void) {
     return ui_host_table_for_each(&g_shells, match_scripted_headless, NULL) ? 0uLL : mono_ns();
 }
 
-uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t title_len, uint64_t kind) {
+uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, UiSliceLen title_len, uint64_t kind) {
     return blood_linux_open_kind(w, h, title, title_len, kind);
 }
 uint64_t blood_ui_close(uint64_t host) { return blood_linux_close(host); }
@@ -2028,7 +2048,7 @@ uint64_t blood_ui_adopt(uint64_t host) {
 }
 uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) { return blood_linux_set_visible(host, visible); }
 
-uint64_t blood_ui_set_title(uint64_t host, const uint8_t *title, uint64_t title_len) {
+uint64_t blood_ui_set_title(uint64_t host, const uint8_t *title, UiSliceLen title_len) {
     BORROW_SHELL(s, host);
     if (!s || s->dead || (title_len > 0uLL && !title)) return 0u;
     size_t tl = 0u;
@@ -2110,7 +2130,7 @@ uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
     return s->kind == UI_SURFACE_HEADLESS ? 1u : 0u;
 }
 
-uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_t rects_len, uint64_t blocking_len) {
+uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, UiSliceLen rects_len, uint64_t blocking_len) {
     if (blocking_len > rects_len) return 0uLL;
     if (rects_len > (uint64_t)UI_OVERLAY_HIT_CAP || (rects_len > 0uLL && !rects)) return 0uLL;
     BORROW_SHELL(s, host);
@@ -2122,12 +2142,12 @@ uint64_t blood_ui_toggle_fullscreen(uint64_t host) { return blood_linux_toggle_f
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     return blood_linux_post_event(host, kind, mods, a, b);
 }
-uint64_t blood_ui_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
+uint64_t blood_ui_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, UiSliceLen ev_cap) {
     if (tl_linux_in_live_cb) return 0u;
     return blood_linux_poll(host, wait_ms, ev_buf, ev_cap);
 }
 uint64_t blood_ui_poll_live(
-    uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap,
+    uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, UiSliceLen ev_cap,
     UiLiveEventFn on_live, uint64_t ctx
 ) {
     if (!ev_buf || ev_cap == 0 || tl_linux_in_live_cb) return 0u;
@@ -2192,10 +2212,10 @@ uint64_t blood_ui_poll_live(
 }
 
 uint64_t blood_ui_present_frame(
-    uint64_t host, const QuadInst *quads, uint64_t quad_count, const TriInst *tris, uint64_t tri_count,
-    const IconRun *icons, uint64_t icon_count, const TextRun *runs, uint64_t run_count,
-    const uint8_t *text_bytes, uint64_t text_len, const StrokeInst *strokes, uint64_t stroke_count,
-    const ImageInst *images, uint64_t image_count, const ClipRect *clips, uint64_t clip_count,
+    uint64_t host, const QuadInst *quads, UiSliceLen quad_count, const TriInst *tris, UiSliceLen tri_count,
+    const IconRun *icons, UiSliceLen icon_count, const TextRun *runs, UiSliceLen run_count,
+    const uint8_t *text_bytes, UiSliceLen text_len, const StrokeInst *strokes, UiSliceLen stroke_count,
+    const ImageInst *images, UiSliceLen image_count, const ClipRect *clips, UiSliceLen clip_count,
     uint64_t flags, uint64_t sidebar_w_milli
 ) {
     // Full CAP_TRIS requires analytic edge antialiasing too.
@@ -2205,12 +2225,12 @@ uint64_t blood_ui_present_frame(
     );
 }
 
-uint64_t blood_ui_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
+uint64_t blood_ui_font(uint64_t host, uint64_t face, const uint8_t *spec, UiSliceLen spec_len, uint64_t weight) {
     return blood_linux_font(host, face, spec, spec_len, weight);
 }
 float blood_ui_measure_text(
-    uint64_t host, const uint8_t *text, uint64_t text_len, float size_pt, uint64_t weight,
-    const uint8_t *family, uint64_t family_len
+    uint64_t host, const uint8_t *text, UiSliceLen text_len, float size_pt, uint64_t weight,
+    const uint8_t *family, UiSliceLen family_len
 ) {
     BORROW_SHELL(s, host);
     if (!s || !s->gpu || weight > (uint64_t)UINT32_MAX) return 0.0f;
@@ -2221,7 +2241,7 @@ float blood_ui_measure_text(
         (uint32_t)(weight & 255u), family, family_len
     );
 }
-uint64_t blood_ui_font_metrics(uint64_t host, float size_pt, uint64_t face, float *out, uint64_t out_cap) {
+uint64_t blood_ui_font_metrics(uint64_t host, float size_pt, uint64_t face, float *out, UiSliceLen out_cap) {
     BORROW_SHELL(s, host);
     if (!s || !s->gpu || !out || out_cap < 4uLL || face > (uint64_t)UINT32_MAX) return 0uLL;
     UiText *t = ui_gpu_text(s->gpu);
@@ -2231,20 +2251,20 @@ uint64_t blood_ui_font_metrics(uint64_t host, float size_pt, uint64_t face, floa
     memcpy(out, m, sizeof m);
     return 4uLL;
 }
-uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint64_t rgba_len, uint64_t w, uint64_t h) {
+uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, UiSliceLen rgba_len, uint64_t w, uint64_t h) {
     return blood_linux_image(host, image, rgba, rgba_len, w, h);
 }
 uint64_t blood_ui_image_release(uint64_t host, uint64_t image) { return blood_linux_image_release(host, image); }
-uint64_t blood_ui_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len) {
+uint64_t blood_ui_screenshot(uint64_t host, const uint8_t *path, UiSliceLen path_len) {
     return blood_linux_screenshot(host, path, path_len);
 }
-uint64_t blood_ui_read_pixels(uint64_t host, uint8_t *dst, uint64_t dst_cap) {
+uint64_t blood_ui_read_pixels(uint64_t host, uint8_t *dst, UiSliceLen dst_cap) {
     return blood_linux_read_pixels(host, dst, dst_cap);
 }
-uint64_t blood_ui_display_at_pointer(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
+uint64_t blood_ui_display_at_pointer(uint64_t host, UiDisplayMetrics *out, UiSliceLen out_cap) {
     return blood_linux_display_at_pointer(host, out, out_cap);
 }
-uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
+uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, UiSliceLen out_cap) {
     return blood_linux_window_display(host, out, out_cap);
 }
 
@@ -2273,11 +2293,11 @@ uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code,
     (void)host; (void)id; (void)key_code; (void)mods; return 0u;
 }
 uint64_t blood_ui_unregister_hotkey(uint64_t host, uint64_t id) { (void)host; (void)id; return 0u; }
-uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, uint64_t count) {
+uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, UiSliceLen count) {
     (void)host; (void)knobs; (void)count; return 0u;
 }
 uint64_t blood_ui_upload_external_pixels(
-    uint64_t host, uint64_t slot, const uint8_t *pixels, uint64_t pixels_len,
+    uint64_t host, uint64_t slot, const uint8_t *pixels, UiSliceLen pixels_len,
     uint64_t w, uint64_t h, uint64_t row_bytes, uint64_t order
 ) {
     (void)host; (void)slot; (void)pixels; (void)pixels_len; (void)w; (void)h; (void)row_bytes; (void)order;
@@ -2286,7 +2306,7 @@ uint64_t blood_ui_upload_external_pixels(
 uint64_t blood_ui_clear_external_texture(uint64_t host, uint64_t slot) { (void)host; (void)slot; return 0u; }
 // This backend has no external texture leases.
 uint64_t blood_ui_gpu_fence(uint64_t host, uint64_t token) { (void)host; (void)token; return 0u; }
-uint64_t blood_ui_evict_icon(uint64_t host, const uint8_t *key, uint64_t key_len) {
+uint64_t blood_ui_evict_icon(uint64_t host, const uint8_t *key, UiSliceLen key_len) {
     (void)host; (void)key; (void)key_len; return 0u;
 }
 uint64_t blood_ui_haptic(uint64_t host, uint64_t kind) { (void)host; (void)kind; return 0u; }
@@ -2298,7 +2318,7 @@ uint64_t blood_ui_panel_has_key_focus(uint64_t host) {
         && ui_shell_core_is_visible(&s->core) && s->focused;
 }
 
-uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, uint64_t xy_cap) {
+uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, UiSliceLen xy_cap) {
     BORROW_SHELL(s, host);
     return s && !s->dead && s->kind == UI_SURFACE_XCB && xy_out && xy_cap >= 2
         && x11_panel_origin(s, xy_out);
@@ -2310,17 +2330,17 @@ uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) {
 }
 uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
 int32_t  blood_ui_launch_prev_pid(uint64_t host) { (void)host; return 0; }
-uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t msl_len) {
+uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, UiSliceLen msl_len) {
     (void)host; (void)msl_src; (void)msl_len; return 0u;
 }
-uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t msg_cap) {
+uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, UiSliceLen msg_cap) {
     (void)host; (void)msg_out; (void)msg_cap; return 0u;
 }
 uint64_t blood_ui_a11y_update(
     uint64_t host,
-    const UiA11yNode *nodes, uint64_t node_count,
-    const uint64_t *removed, uint64_t removed_count,
-    const uint8_t *text_bytes, uint64_t text_len,
+    const UiA11yNode *nodes, UiSliceLen node_count,
+    const uint64_t *removed, UiSliceLen removed_count,
+    const uint8_t *text_bytes, UiSliceLen text_len,
     uint64_t focus_id, uint64_t focus_changed
 ) {
 #if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
@@ -2345,7 +2365,7 @@ uint64_t blood_ui_a11y_update(
     return 0u;
 #endif
 }
-uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t polite) {
+uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, UiSliceLen text_len, uint64_t polite) {
 #if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
     BORROW_SHELL(s, host);
     if (!s || s->dead || !text || text_len == 0u) return 0u;
@@ -2363,7 +2383,7 @@ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t tex
 #endif
 }
 
-uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint64_t count) {
+uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, UiSliceLen count) {
     BORROW_SHELL(s, host);
     if (!s || s->dead || !cursor || count == 0u) return 0u;
 #if UI_LINUX_HAS_TEXT_INPUT
@@ -2381,7 +2401,7 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
     return 0u;
 #endif
 }
-uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, UiSliceLen out_cap) {
 #if UI_LINUX_HAS_TEXT_INPUT
     BORROW_SHELL(s, host);
     if (!s || s->dead || (!out && out_cap > 0u)) return 0u;
@@ -2396,7 +2416,7 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
     return 0u;
 #endif
 }
-uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, UiSliceLen out_cap) {
 #if UI_LINUX_HAS_TEXT_INPUT
     BORROW_SHELL(s, host);
     if (!s || s->dead || (!out && out_cap > 0u)) return 0u;
@@ -2411,7 +2431,7 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
     return 0u;
 #endif
 }
-uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
+uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, UiSliceLen features_len) {
     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
 }
 void blood_ui_wait(uint64_t wait_ms) {
@@ -2430,7 +2450,7 @@ UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *tex
 // Windowed hosts delegate to Wayland wl_data_device or X11 CLIPBOARD (with a per-window local
 // buffer while owning the selection or when the protocol is unavailable). Headless shells return 0
 // to match macOS (!s->window) and Windows (s->headless) data-loss guards.
-uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
+uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, UiSliceLen cap) {
     BORROW_SHELL(s, host);
     if (!s || s->dead) return 0uLL;
     if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_read(s, out, cap);
@@ -2438,7 +2458,7 @@ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
     return 0uLL;
 }
 
-uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
+uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, UiSliceLen len) {
     BORROW_SHELL(s, host);
     if (!s || s->dead || (len > 0uLL && !text) || len > (4uLL * 1024uLL * 1024uLL)) return 0uLL;
     if (len > 0uLL && ui_utf8_clamp(text, (size_t)len, (size_t)len) != (size_t)len) return 0uLL;
@@ -2559,13 +2579,13 @@ uint64_t blood_linux_close(uint64_t host) {
 // Unified WindowHost ABI (blood_ui_*, headless build without Wayland/XCB headers).
 uint64_t blood_ui_capabilities(void) { return 0uLL; }
 uint64_t blood_ui_now_ns(void) { return 0uLL; }
-uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t title_len, uint64_t kind) {
+uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, UiSliceLen title_len, uint64_t kind) {
     return blood_linux_open_kind(w, h, title, title_len, kind);
 }
 uint64_t blood_ui_close(uint64_t host) { return blood_linux_close(host); }
 uint64_t blood_ui_adopt(uint64_t host) { (void)host; errno = ENOSYS; return 0uLL; }
 uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) { return blood_linux_set_visible(host, visible); }
-uint64_t blood_ui_set_title(uint64_t host, const uint8_t *title, uint64_t title_len) {
+uint64_t blood_ui_set_title(uint64_t host, const uint8_t *title, UiSliceLen title_len) {
     (void)host; (void)title; (void)title_len; errno = ENOSYS; return 0u;
 }
 uint64_t blood_ui_set_theme(uint64_t host, uint64_t light) {
@@ -2583,28 +2603,28 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
 uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
     (void)host; (void)kind; errno = ENOSYS; return 0u;
 }
-uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_t rects_len, uint64_t blocking_len) {
+uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, UiSliceLen rects_len, uint64_t blocking_len) {
     (void)host; (void)rects; (void)rects_len; (void)blocking_len; errno = ENOSYS; return 0uLL;
 }
 uint64_t blood_ui_toggle_fullscreen(uint64_t host) { return blood_linux_toggle_fullscreen(host); }
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     return blood_linux_post_event(host, kind, mods, a, b);
 }
-uint64_t blood_ui_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
+uint64_t blood_ui_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, UiSliceLen ev_cap) {
     return blood_linux_poll(host, wait_ms, ev_buf, ev_cap);
 }
 uint64_t blood_ui_poll_live(
-    uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap,
+    uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, UiSliceLen ev_cap,
     UiLiveEventFn on_live, uint64_t ctx
 ) {
     (void)on_live; (void)ctx;
     return blood_linux_poll(host, wait_ms, ev_buf, ev_cap);
 }
 uint64_t blood_ui_present_frame(
-    uint64_t host, const QuadInst *quads, uint64_t quad_count, const TriInst *tris, uint64_t tri_count,
-    const IconRun *icons, uint64_t icon_count, const TextRun *runs, uint64_t run_count,
-    const uint8_t *text_bytes, uint64_t text_len, const StrokeInst *strokes, uint64_t stroke_count,
-    const ImageInst *images, uint64_t image_count, const ClipRect *clips, uint64_t clip_count,
+    uint64_t host, const QuadInst *quads, UiSliceLen quad_count, const TriInst *tris, UiSliceLen tri_count,
+    const IconRun *icons, UiSliceLen icon_count, const TextRun *runs, UiSliceLen run_count,
+    const uint8_t *text_bytes, UiSliceLen text_len, const StrokeInst *strokes, UiSliceLen stroke_count,
+    const ImageInst *images, UiSliceLen image_count, const ClipRect *clips, UiSliceLen clip_count,
     uint64_t flags, uint64_t sidebar_w_milli
 ) {
     (void)tris; (void)tri_count; (void)icons; (void)icon_count;
@@ -2613,36 +2633,36 @@ uint64_t blood_ui_present_frame(
         strokes, stroke_count, images, image_count, clips, clip_count, flags, sidebar_w_milli
     );
 }
-uint64_t blood_ui_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
+uint64_t blood_ui_font(uint64_t host, uint64_t face, const uint8_t *spec, UiSliceLen spec_len, uint64_t weight) {
     return blood_linux_font(host, face, spec, spec_len, weight);
 }
 float blood_ui_measure_text(
-    uint64_t host, const uint8_t *text, uint64_t text_len, float size_pt, uint64_t weight,
-    const uint8_t *family, uint64_t family_len
+    uint64_t host, const uint8_t *text, UiSliceLen text_len, float size_pt, uint64_t weight,
+    const uint8_t *family, UiSliceLen family_len
 ) {
     (void)host; (void)text; (void)text_len; (void)size_pt; (void)weight; (void)family; (void)family_len;
     errno = ENOSYS;
     return 0.0f;
 }
-uint64_t blood_ui_font_metrics(uint64_t host, float size_pt, uint64_t face, float *out, uint64_t out_cap) {
+uint64_t blood_ui_font_metrics(uint64_t host, float size_pt, uint64_t face, float *out, UiSliceLen out_cap) {
     (void)host; (void)size_pt; (void)face; (void)out; (void)out_cap;
     errno = ENOSYS;
     return 0;
 }
-uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint64_t rgba_len, uint64_t w, uint64_t h) {
+uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, UiSliceLen rgba_len, uint64_t w, uint64_t h) {
     return blood_linux_image(host, image, rgba, rgba_len, w, h);
 }
 uint64_t blood_ui_image_release(uint64_t host, uint64_t image) { return blood_linux_image_release(host, image); }
-uint64_t blood_ui_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len) {
+uint64_t blood_ui_screenshot(uint64_t host, const uint8_t *path, UiSliceLen path_len) {
     return blood_linux_screenshot(host, path, path_len);
 }
-uint64_t blood_ui_read_pixels(uint64_t host, uint8_t *dst, uint64_t dst_cap) {
+uint64_t blood_ui_read_pixels(uint64_t host, uint8_t *dst, UiSliceLen dst_cap) {
     return blood_linux_read_pixels(host, dst, dst_cap);
 }
-uint64_t blood_ui_display_at_pointer(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
+uint64_t blood_ui_display_at_pointer(uint64_t host, UiDisplayMetrics *out, UiSliceLen out_cap) {
     return blood_linux_display_at_pointer(host, out, out_cap);
 }
-uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
+uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, UiSliceLen out_cap) {
     return blood_linux_window_display(host, out, out_cap);
 }
 uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
@@ -2656,11 +2676,11 @@ uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code,
     (void)host; (void)id; (void)key_code; (void)mods; return 0u;
 }
 uint64_t blood_ui_unregister_hotkey(uint64_t host, uint64_t id) { (void)host; (void)id; return 0u; }
-uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, uint64_t count) {
+uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, UiSliceLen count) {
     (void)host; (void)knobs; (void)count; return 0u;
 }
 uint64_t blood_ui_upload_external_pixels(
-    uint64_t host, uint64_t slot, const uint8_t *pixels, uint64_t pixels_len,
+    uint64_t host, uint64_t slot, const uint8_t *pixels, UiSliceLen pixels_len,
     uint64_t w, uint64_t h, uint64_t row_bytes, uint64_t order
 ) {
     (void)host; (void)slot; (void)pixels; (void)pixels_len; (void)w; (void)h; (void)row_bytes; (void)order;
@@ -2669,30 +2689,30 @@ uint64_t blood_ui_upload_external_pixels(
 uint64_t blood_ui_clear_external_texture(uint64_t host, uint64_t slot) { (void)host; (void)slot; return 0u; }
 // This backend has no external texture leases.
 uint64_t blood_ui_gpu_fence(uint64_t host, uint64_t token) { (void)host; (void)token; return 0u; }
-uint64_t blood_ui_evict_icon(uint64_t host, const uint8_t *key, uint64_t key_len) {
+uint64_t blood_ui_evict_icon(uint64_t host, const uint8_t *key, UiSliceLen key_len) {
     (void)host; (void)key; (void)key_len; return 0u;
 }
 uint64_t blood_ui_haptic(uint64_t host, uint64_t kind) { (void)host; (void)kind; return 0u; }
 uint64_t blood_ui_set_screen_share_private(uint64_t host, uint64_t hidden) { (void)host; (void)hidden; return 0u; }
 uint64_t blood_ui_set_dock_icon_visible(uint64_t host, uint64_t visible) { (void)host; (void)visible; return 0u; }
 uint64_t blood_ui_panel_has_key_focus(uint64_t host) { (void)host; return 0u; }
-uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, uint64_t xy_cap) {
+uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, UiSliceLen xy_cap) {
     (void)host; (void)xy_out; (void)xy_cap; return 0u;
 }
 uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) { (void)host; (void)x; (void)y; return 0u; }
 uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
 int32_t  blood_ui_launch_prev_pid(uint64_t host) { (void)host; return 0; }
-uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t msl_len) {
+uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, UiSliceLen msl_len) {
     (void)host; (void)msl_src; (void)msl_len; return 0u;
 }
-uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t msg_cap) {
+uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, UiSliceLen msg_cap) {
     (void)host; (void)msg_out; (void)msg_cap; return 0u;
 }
 uint64_t blood_ui_a11y_update(
     uint64_t host,
-    const UiA11yNode *nodes, uint64_t node_count,
-    const uint64_t *removed, uint64_t removed_count,
-    const uint8_t *text_bytes, uint64_t text_len,
+    const UiA11yNode *nodes, UiSliceLen node_count,
+    const uint64_t *removed, UiSliceLen removed_count,
+    const uint8_t *text_bytes, UiSliceLen text_len,
     uint64_t focus_id, uint64_t focus_changed
 ) {
     (void)host; (void)nodes; (void)node_count; (void)removed; (void)removed_count;
@@ -2700,22 +2720,22 @@ uint64_t blood_ui_a11y_update(
     errno = ENOSYS;
     return 0u;
 }
-uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t polite) {
+uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, UiSliceLen text_len, uint64_t polite) {
     (void)host; (void)text; (void)text_len; (void)polite;
     errno = ENOSYS;
     return 0u;
 }
-uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint64_t count) {
+uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, UiSliceLen count) {
     (void)host; (void)cursor; (void)count;
     errno = ENOSYS;
     return 0u;
 }
-uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, UiSliceLen out_cap) {
     (void)host; (void)out; (void)out_cap;
     errno = ENOSYS;
     return 0u;
 }
-uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, UiSliceLen out_cap) {
     (void)host; (void)out; (void)out_cap;
     errno = ENOSYS;
     return 0u;
@@ -2725,16 +2745,16 @@ uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
 }
 uint64_t blood_ui_rearm_fd(uint64_t watch) { (void)watch; return 0u; }
 uint64_t blood_ui_unwatch_fd(uint64_t watch) { (void)watch; return 0u; }
-uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
+uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, UiSliceLen features_len) {
     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
 }
 void blood_ui_wait(uint64_t wait_ms) { (void)wait_ms; }
-uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
+uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, UiSliceLen cap) {
     (void)host; (void)out; (void)cap;
     errno = ENOSYS;
     return 0uLL;
 }
-uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
+uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, UiSliceLen len) {
     (void)host; (void)text; (void)len;
     errno = ENOSYS;
     return 0uLL;
@@ -2743,9 +2763,9 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
 
 // Linux has no native caret map: pkg/ui/field_offsets.blood lays the line out in Blood
 // over blood_ui_measure_text when this returns 0.
-uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text, uint64_t len, float size,
-                                uint64_t face, const uint64_t *bytes, uint64_t count,
-                                float *out, uint64_t cap) {
+uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text, UiSliceLen len, float size,
+                                uint64_t face, const uint64_t *bytes, UiSliceLen count,
+                                float *out, UiSliceLen cap) {
     (void)host; (void)text; (void)len; (void)size; (void)face; (void)bytes; (void)count; (void)out; (void)cap;
     return 0uLL;
 }

@@ -6,7 +6,11 @@
 #endif
 
 #if !defined(UI_LINUX_HAS_SHELL) || !UI_LINUX_HAS_SHELL
+#ifdef __linux__
+void blood_linux_stage_layer(const void *request, UiSliceLen count) {
+#else
 void blood_linux_stage_layer(const void *request, uint64_t count) {
+#endif
     (void)request; (void)count;
 }
 uint64_t blood_linux_layer_active(uint64_t handle) {

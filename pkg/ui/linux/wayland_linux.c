@@ -25,7 +25,7 @@ typedef struct {
 static _Thread_local LayerRequest staged_layer;
 static _Thread_local bool has_staged_layer;
 
-void blood_linux_stage_layer(const LayerRequest *request, uint64_t count) {
+void blood_linux_stage_layer(const LayerRequest *request, UiSliceLen count) {
     has_staged_layer = request && count == 1;
     if (has_staged_layer) staged_layer = *request;
 }

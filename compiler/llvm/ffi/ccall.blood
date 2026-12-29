@@ -758,7 +758,7 @@ priv fn c_build_callee(mut out: str, mut fe: FnEmitter, mut memo: EmitMemo, mut 
     if b32 is Option.Some(nw) {
         for i in 0..s.types.len() {
             if s.types[i] == "i64" && s.operands[i].starts_with("i64 ") {
-                if c_b32_arg(nw, i) is .Some(arg) {
+                if c_b32_raw_arg(nw, sig, i) is .Some(arg) {
                     let word: str = {
                         let raw: view str = s.operands[i][4..s.operands[i].len()]
                         let is = ir_id("", i)
@@ -1019,6 +1019,7 @@ pub fn c_call(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo:
     if missing_sym.len() > 0 && target_lacks_c_symbol(c.target, missing_sym) {
         c_emit_missing_sym(mut out, mut fe, c, m, mut memo, dst, errno, sig.ret, missing_sym); return
     }
+    c_b32_check_plain_i64(c.target, sig)?
     if is_addr { c_symbol_addr_load(mut out, mut fe, c, m, mut memo, dst, missing_sym)?; return }
     let s = CSite { types: Vec.new(), operands: Vec.new(), guards: Vec.new(), strings: Vec.new(), copies: Vec.new() }
     let CSigAbi { ret: ret_agg, params: aggs } = c_sig_abi(m, mut memo, c.target, sig)?

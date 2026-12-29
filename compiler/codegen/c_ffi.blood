@@ -35,6 +35,7 @@ pub fn c_target_int_bits(t: LlvmTarget, kind: CTargetIntKind) -> u64 {
         .Size => ptr_bits
         .Nfds => if linux { 64 } else { 32 }
         .Off => if p.is_windows() || t is .Armv7Linux { 32 } else { 64 }
+        .Exact64 => 64
     }
 }
 

@@ -69,7 +69,10 @@ test "child spans inherit identity, bound recorded data and lock OK status" {
         max_attributes_per_event: 1, max_attributes_per_link: 1, max_attribute_value_len: 5,
     }
     let t = Tracer.seeded(TracerConfig { limits }, 2)
-    let parent = t.start_root("root", 1).context
+    let root_sp = t.start_root("root", 1)
+    assert root_sp.parent_span_id is .None
+    assert root_sp.parent_locality == .Local
+    let parent = root_sp.context
     assert parent.span.flags == 3
     parent.span.is_remote = true
     let span = t.start_span("child", .Client, .Some(parent.clone()), 4)
@@ -77,7 +80,7 @@ test "child spans inherit identity, bound recorded data and lock OK status" {
     assert span.context.span.flags == 3
     assert !span.context.span.is_remote
     assert span.parent_span_id == .Some(parent.span.span_id)
-    assert span.parent_is_remote
+    assert span.parent_locality == .Remote
     parent.span.flags = 1
     let other = t.start_span("other", .Client, .Some(parent.clone()), 4)
     assert other.context.span.flags == 1
@@ -121,8 +124,10 @@ test "child spans inherit identity, bound recorded data and lock OK status" {
 test "span status fits an optional string and log statuses are ordered and unique" {
     assert std.mem.size_of<SpanStatus>() == std.mem.size_of<Option<str>>()
     assert std.mem.align_of<SpanStatus>() == std.mem.align_of<Option<str>>()
-    assert std.mem.size_of<SpanStatus>() == 24
-    assert std.mem.align_of<SpanStatus>() == 8
+    if std.mem.size_of<view u8>() == 8 {
+        assert std.mem.size_of<Option<str>>() == 24
+        assert std.mem.size_of<SpanStatus>() == 24
+    }
     assert std.log.SpanStatus.Unset < std.log.SpanStatus.Ok
     assert std.log.SpanStatus.Ok < std.log.SpanStatus.Error
     let seen: Set<std.log.SpanStatus> = Set.new()
@@ -183,16 +188,27 @@ test "UTF-8 truncation floors code points and flags distinguish parent from span
     for i in 0..want.len() { assert truncate_utf8("aé🌿x", i.to_u32()) == want[i] }
     assert truncate_utf8("aé🌿x", 99) == "aé🌿x"
     let flags: [u8; 5] = [0, 1, 2, 3, 255]
-    let s = SpanData { context: sample_context(), parent_is_remote: true }
+    let s = SpanData { context: sample_context() }
     for f in flags {
         s.context.span.flags = f
+        let raw = f.to_u32()
+        let base = raw | 0x100
         for remote in [false, true] {
             s.context.span.is_remote = remote
-            s.parent_is_remote = !remote
-            let base = f.to_u32() | 0x100
-            assert s.context.otlp_flags() == (if remote { base | 0x200 } else { base })
+            s.parent_locality = if remote { .Local } else { .Remote }
+            let expected = if remote { base | 0x200 } else { base }
+            assert s.context.otlp_flags() == expected
             assert s.otlp_flags() == (if remote { base } else { base | 0x200 })
+            let link = Link { context: s.context.clone() }
+            assert link.locality() == (if remote { Locality.Remote } else { .Local })
+            assert link.otlp_flags() == expected
         }
+        s.context.span.is_remote = true
+        s.parent_locality = .Unknown
+        assert s.otlp_flags() == raw
+        let unknown = Link { context: s.context.clone(), locality_known: false }
+        assert unknown.locality() == .Unknown
+        assert unknown.otlp_flags() == raw
     }
 }
 
@@ -411,9 +427,10 @@ test "bounded deduplication agrees with ordered upserts across the 64 key cutoff
     let attrs = distinct_attributes(96)
     attrs.set(2, Attribute.str("key2", "abcdé"))?
     attrs.set(64, Attribute.str("key64", "wxyzé"))?
-    attrs.push(Attribute.bool("", false))
+    attrs.insert(0, Attribute.bool("", false))?
     attrs.push(Attribute.str("key1", "abcdé"))
     attrs.push(Attribute.int("key63", -1))
+    attrs.push(Attribute.bool("", false))
     let limits: [u32; 4] = [0, 64, 65, 128]
     for limit in limits {
         let expected: Vec<Attribute> = []

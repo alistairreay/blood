@@ -43,7 +43,7 @@ test "blank signal settings inherit generic values or compiled defaults" {
         setting("ENDPOINT", "\t https://collector/base/// ")
         setting("PROTOCOL", " HttP/ProToBuf\t")
         setting("COMPRESSION", " GZip\t")
-        setting("HEADERS", " a=b%20c%2C%252F+ ")
+        setting("HEADERS", " a=b%20c%2C%252F+,X-Empty= ")
         setting("TIMEOUT", " 24\t")
         for signal in signals {
             let cfg = Config.from_env(signal)?
@@ -51,8 +51,10 @@ test "blank signal settings inherit generic values or compiled defaults" {
             assert cfg.protocol == .Protobuf
             assert cfg.compression == .Gzip
             assert cfg.timeout.ns == 24_000_000
-            assert cfg.headers.len() == 1
+            assert cfg.headers.len() == 2
             assert value_of(cfg.headers[0]) == "b c,%2F+"
+            assert cfg.headers[1].name == "X-Empty"
+            assert value_of(cfg.headers[1]) == ""
         }
         setting("PROTOCOL", "http/json")
         assert Config.from_env()?.protocol == .Json
@@ -170,9 +172,11 @@ test "environment rejects out of range timeouts and malformed transport fields" 
 }
 
 priv fn deny(url: str) needs { std.test.Asserts } {
-    let policy = Config { endpoint: .Base(url.clone()) }.client_fetch_config()
-    assert !policy.allow_http
-    assert !policy.allow_private_ips
+    for ep in [Config.Endpoint.Base(url.clone()), .Exact(url.clone())] {
+        let policy = Config { endpoint: ep.clone() }.client_fetch_config()
+        assert !policy.allow_http
+        assert !policy.allow_private_ips
+    }
 }
 
 test "signal URLs normalize suffixes and cleartext policy requires canonical loopback" {
@@ -197,30 +201,51 @@ test "signal URLs normalize suffixes and cleartext policy requires canonical loo
         deny(valid)
     }
     for url in [
+        "http://10.0.0.5:4318/v1/traces",
         "http://localhost", "http://10.0.0.5", "http://127.1", "http://0x7f000001",
         "http://2130706433", "http://0177.0.0.1", "http://127.0.0.1:0", "http://u@127.0.0.1",
+        "$base?secret", "$base#secret",
     ] { deny(url) }
     for url in [
         "invalid", "ftp://host", " $base", "$base ", "$base\t", "$base\r", "$base\n", "$base\\x",
-        "$base/a[0]", "$base/é", "$base/%zz", "$base?secret", "$base#secret", "$base:0",
+        "$base/a[0]", "$base/é", "$base/%zz", "$base:0",
     ] {
         deny(url)
-        let cfg = Config { endpoint: .Exact(url.clone()) }
-        let result = try cfg.validate()
-        assert result is .Err(.InvalidEndpoint { endpoint }) && !endpoint.contains("secret")
+        for ep in [Config.Endpoint.Base(url.clone()), .Exact(url.clone())] {
+            let cfg = Config { endpoint: ep.clone() }
+            let result = try cfg.validate()
+            assert result is .Err(.InvalidEndpoint { endpoint }) && endpoint == url
+        }
     }
-    let path = Config { endpoint: .Exact("$base/a@secret?q=1") }
-    assert (try path.validate()) is .Err(.InvalidEndpoint { endpoint: "<redacted endpoint>" })
+    for suffix in ["?secret", "#secret", "?k=secret#token"] {
+        let url = "$base/t$suffix"
+        deny(url)
+        for ep in [Config.Endpoint.Base(url.clone()), .Exact(url.clone())] {
+            let cfg = Config { endpoint: ep.clone() }
+            let result = try cfg.validate()
+            assert result is .Err(.InvalidEndpoint { endpoint: "http://127.0.0.1/t" })
+        }
+    }
+    let path = "$base/a@secret?q=1"
+    deny(path)
+    for ep in [Config.Endpoint.Base(path.clone()), .Exact(path.clone())] {
+        let cfg = Config { endpoint: ep.clone() }
+        assert (try cfg.validate()) is .Err(.InvalidEndpoint { endpoint: "<redacted endpoint>" })
+    }
 }
 
 test "userinfo errors take precedence even with malformed authorities" {
     for url in [
+        "http://@127.0.0.1:4318", "ftp://secret:pass@127.0.0.1:4318",
+        "http://user:pw@127.0.0.1:4318/a[0]", "http:user:secret@host/://",
         "http://secret@host", "http://a@secret@host", "//secret@host", "http:secret@host",
         "http:/secret@host", "http:///secret@host", " http://secret@host", "secret@host",
         "http:/secret@host/p://x", "http:secret@host?q=://x",
     ] {
-        let cfg = Config { endpoint: .Base(url.clone()) }
-        assert (try cfg.validate()) is .Err(.UserinfoNotAllowed)
+        for ep in [Config.Endpoint.Base(url.clone()), .Exact(url.clone())] {
+            let cfg = Config { endpoint: ep.clone() }
+            assert (try cfg.validate()) is .Err(.UserinfoNotAllowed)
+        }
         deny(url)
     }
 }
@@ -239,7 +264,8 @@ test "duration and request header validation rejects unsafe settings" {
     }
     Config { headers: [header("Connection", "close")] }.validate()?
     for (name, value) in [
-        ("bad name", "secret"), ("Host", "secret"), ("Content-Length", "12"),
+        ("bad name", "secret"), ("Host", "secret"), ("hOsT", "secret"), ("Content-Length", "12"),
+        ("connection", "transfer-encoding"),
         ("Transfer-Encoding", "chunked"), ("Connection", "close,bad token"),
         ("X-Auth", "secret\r"), ("content-Type", "secret\n"), ("CONTENT-encoding", "secret\r\n"),
     ] {

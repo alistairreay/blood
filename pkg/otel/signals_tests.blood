@@ -14,8 +14,10 @@ priv fn total(move p: NumberDataPoint) -> MetricData {
     .Sum(Sum { data_points: [move p], aggregation_temporality: .Delta, is_monotonic: true })
 }
 
-priv fn histogram(move p: HistogramDataPoint) -> MetricData {
-    .Histogram(Histogram { data_points: [move p], aggregation_temporality: .Cumulative })
+priv fn histogram(
+    move p: HistogramDataPoint, aggregation_temporality: AggregationTemporality = .Cumulative,
+) -> MetricData {
+    .Histogram(Histogram { data_points: [move p], aggregation_temporality })
 }
 
 priv fn metric_hex(name: str, move data: MetricData) -> str fails { Error } {
@@ -99,6 +101,9 @@ test "histograms enforce distribution shape, count arithmetic and extrema" {
         assert !metric_hex("h", histogram(point.clone()))?.is_empty()
     }
     reject_point(HistogramDataPoint {})
+    reject_point(HistogramDataPoint {
+        time_unix_nano: 1, count: 2, explicit_bounds: [], bucket_counts: [1, 1],
+    })
     let p = HistogramDataPoint { time_unix_nano: 1 }
     p.explicit_bounds = [1.0]
     reject_point(p.clone())
@@ -118,17 +123,22 @@ test "histograms enforce distribution shape, count arithmetic and extrema" {
     p.explicit_bounds = [1.0]
     p.bucket_counts = [std.u64.MAX, 1]
     reject_point(p.clone())
+    p.count = std.u64.MAX
+    reject_point(p.clone())
+    p.count = 0
     p.bucket_counts = [1, 0]
     reject_point(p.clone())
-    for sum in [std.f64.NAN, 1.0] {
+    for sum in [std.f64.NAN, 1.0, -1.0] {
         let empty = HistogramDataPoint { time_unix_nano: 1, sum: .Some(sum) }
         reject_point(empty.clone())
         empty.bucket_counts = [0]
         reject_point(move empty)
     }
-    reject_point(HistogramDataPoint { time_unix_nano: 1, min: .Some(std.f64.NAN) })
-    reject_point(HistogramDataPoint { time_unix_nano: 1, max: .Some(std.f64.NAN) })
-    reject_point(HistogramDataPoint { time_unix_nano: 1, min: .Some(2.0), max: .Some(1.0) })
+    reject_point(HistogramDataPoint { time_unix_nano: 1, count: 1, min: .Some(std.f64.NAN) })
+    reject_point(HistogramDataPoint { time_unix_nano: 1, count: 1, max: .Some(std.f64.NAN) })
+    reject_point(HistogramDataPoint {
+        time_unix_nano: 1, count: 1, min: .Some(2.0), max: .Some(1.0),
+    })
     let h = histogram(HistogramDataPoint { time_unix_nano: 1, count: 42 })
     assert metric_hex("h", move h)? ==
         "0a1f121d121b0a01684a160a12190100000000000000212a000000000000001002"
@@ -215,7 +225,7 @@ test "resource, scope and optional signal fields have exact v1 encodings" {
     let h = Metric {
         name: "h", data: histogram(HistogramDataPoint {
             time_unix_nano: 2, start_time_unix_nano: 1, flags: 3, attributes: move attrs,
-        }),
+        }, .Delta),
     }
     let group = ScopeMetrics { scope, metrics: [move g, move h], schema_url: "S" }
     let r = ResourceMetrics { resource, scope_metrics: [move group], schema_url: "R" }
@@ -224,7 +234,7 @@ test "resource, scope and optional signal fields have exact v1 encodings" {
     mopt_wire.push("1201641a01752a2f0a2d110100000000000000190200000000000000310000000000")
     mopt_wire.push("0000003a070a0161120218013a070a01621202180262070a016112021801122f0a01")
     mopt_wire.push("684a2a0a261101000000000000001902000000000000004a070a0161120218014a07")
-    mopt_wire.push("0a016212021802500310021a01531a0152")
+    mopt_wire.push("0a016212021802500310011a01531a0152")
     assert std.enc.hex_str(encode_export_metrics_request(req)?) == mopt_wire
 }
 
@@ -288,7 +298,8 @@ test "signal responses agree on truncations, byte mutations and arbitrary input"
         for i in 0..(wire.len() + 1) {
             let prefix = wire.view_of()[..i]
             agree(prefix)
-            if i > 0 && i < wire.len() { assert (try trace_result(prefix)) is .Err(.Proto) }
+            if i == 0 || i == wire.len() { continue }
+            assert (try trace_result(prefix)) is .Err(.Proto)
         }
         for i in 0..wire.len() {
             wire[i] ^= 0x5a
@@ -351,12 +362,14 @@ test "rejectedSpans uses exact nonnegative decimal arithmetic through i64 max" {
         assert json_count(literal)?.get()?.rejected_spans == want
         assert json_count("\"$literal\"")?.get()?.rejected_spans == want
     }
-    for zero in ["0", "0e0", "0.0", "0e999999999", "0e-999999999", "\"0e5\"", "\"0\""] {
+    for zero in ["0", "0e0", "0.0",
+        "0e99999999999999999999", "0e-99999999999999999999", "\"0e5\"", "\"0\""] {
         assert json_count(zero)? is .None
     }
     for bad in [
         "-1", "1.5", "1e-1", "1.000000000000000000000000000001", "9223372036854775808",
-        "9.223372036854775808e18", "1e999999999", "1e-999999999", "-0", "-0.0", "-0e0",
+        "9.223372036854775808e18",
+        "1e99999999999999999999", "1e-99999999999999999999", "-0", "-0.0", "-0e0",
         "01", "+1", "1.", ".1", "1e", "1e+", "1_0", "NaN",
     ] {
         assert (try json_count(bad)) is .Err(.Encode)

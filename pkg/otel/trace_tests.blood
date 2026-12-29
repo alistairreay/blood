@@ -7,7 +7,9 @@ priv fn rich_span(name: str, scope: str) -> SpanData fails { Error } {
     link.span.is_remote = true
     SpanData {
         name: name.clone(), context: move ctx, parent_span_id: std.log.SpanId.from_u64(0xabcdef),
-        parent_is_remote: true, kind: .Server, start_time_unix_nano: 10, end_time_unix_nano: 20,
+        parent_locality: .Remote, kind: .Server,
+        start_time_unix_nano: 1_700_000_000_000_000_001,
+        end_time_unix_nano: 1_700_000_000_001_500_001,
         scope: Scope.new(scope, "1", "scope-schema"), status: .Error("failed"),
         attributes: [
             Attribute.str("empty", ""), Attribute.int("zero", 0), Attribute.int("neg", -5),
@@ -17,7 +19,8 @@ priv fn rich_span(name: str, scope: str) -> SpanData fails { Error } {
             Attribute.str_array("words", ["", "hello"]),
         ],
         events: [Event {
-            name: "event", time_unix_nano: 11, attributes: [Attribute.int("a", 1)],
+            name: "event", time_unix_nano: 1_700_000_000_000_000_011,
+            attributes: [Attribute.int("a", 1)],
             dropped_attributes_count: 1,
         }],
         links: [Link {
@@ -142,10 +145,8 @@ test "rich spans and resource metadata round trip in 2 and 35 ordered groups" {
 @budget(max_heap_allocs: 0)
 priv fn encode_reserved(
     resource: Resource, spans: [SpanData],
-    move binary: std.text.Builder, move text: std.text.Builder,
+    move proto_out: std.bytes.Bytes, move json_out: std.bytes.Bytes,
 ) -> (Vec<u8>, Vec<u8>) {
-    let proto_out = binary.into_bytes()
-    let json_out = text.into_bytes()
     encode_spans_proto_into(resource, spans, mut proto_out)
     encode_spans_json_into(resource, spans, mut json_out)
     (proto_out.into_vec(), json_out.into_vec())
@@ -158,7 +159,7 @@ test "reserved buffers match allocating encoders for empty, single and rich batc
         let batch = spans[..n]
         let (wire, json) = encode_reserved(
             resource, batch,
-            std.text.Builder.with_capacity(8192), std.text.Builder.with_capacity(16384),
+            std.bytes.Bytes.with_capacity(8192), std.bytes.Bytes.with_capacity(16384),
         )
         assert wire == encode_spans_proto(resource, batch)
         assert json.to_str()? == encode_spans_json(resource, batch)
@@ -189,8 +190,10 @@ test "trace JSON uses hex IDs, quoted integers, base64 bytes and sparse status" 
     assert json.contains("\"traceId\":\"${s.context.span.trace_id.to_hex()}\"")
     assert json.contains("\"spanId\":\"${s.context.span.span_id.to_hex()}\"")
     for field in [
-        r#""parentSpanId":"0000000000abcdef""#, r#""startTimeUnixNano":"10""#,
-        r#""endTimeUnixNano":"20""#, r#""intValue":"-5""#, r#""boolValue":false"#,
+        r#""parentSpanId":"0000000000abcdef""#,
+        r#""startTimeUnixNano":"1700000000000000001""#,
+        r#""endTimeUnixNano":"1700000000001500001""#,
+        r#""timeUnixNano":"1700000000000000011""#, r#""intValue":"-5""#, r#""boolValue":false"#,
         r#"{"key":"empty_bytes","value":{"bytesValue":""}}"#,
         r#""bytesValue":"/wE=""#, r#""status":{"message":"failed","code":2}"#,
     ] { assert json.contains(field) }
@@ -228,11 +231,9 @@ test "reused compressor scratch emits independent gzip streams" {
 
 /// Length-delimited protobuf fields expressed as hex, independent of the trace encoder.
 priv fn field(tag: str, payload: str) -> str {
-    let n = payload.len() / 2
-    let len = if n < 128 { std.text.fmt_hex_u64(n, 2) } else {
-        "${std.text.fmt_hex_u64(128 + n % 128, 2)}${std.text.fmt_hex_u64(n / 128, 2)}"
-    }
-    "$tag$len$payload"
+    let length = proto.Writer.new()
+    length.raw_varint(payload.len() / 2)
+    "$tag${std.enc.hex_str(length.view_of())}$payload"
 }
 
 priv const TRACE_FIELD: str = "0a1000000000000000010000000000000002"
@@ -353,9 +354,101 @@ test "mixed arrays remain unsupported until another oneof arm replaces them" {
     assert (try decode_export_trace_request(wire)) is .Err(.Proto)
 }
 
+test "otlp proto and json preserve three-state span and link locality flags" {
+    // (input_flags, expected_locality, expected_encoded_flags)
+    let cases: [(u32, Locality, u32); 9] = [
+        (0x0000_0000, .Unknown, 0x0000_0000),
+        (0x0000_0001, .Unknown, 0x0000_0001),
+        (0x0000_0200, .Unknown, 0x0000_0000),
+        (0x0000_0201, .Unknown, 0x0000_0001),
+        (0x0000_0100, .Local, 0x0000_0100),
+        (0x0000_0101, .Local, 0x0000_0101),
+        (0x0000_0303, .Remote, 0x0000_0303),
+        (0x8000_0401, .Unknown, 0x0000_0001),
+        (0x8000_0702, .Remote, 0x0000_0302),
+    ]
+    let tb: [u8; 16] = std.log.TraceId.from_u64s(1, 2).get()?.to_bytes()
+    let sb: [u8; 8] = std.log.SpanId.from_u64(3).get()?.to_bytes()
+    let pb: [u8; 8] = std.log.SpanId.from_u64(4).get()?.to_bytes()
+    let ltb: [u8; 16] = std.log.TraceId.from_u64s(5, 6).get()?.to_bytes()
+    let lsb: [u8; 8] = std.log.SpanId.from_u64(7).get()?.to_bytes()
+    for (in_flags, want_loc, want_flags) in cases {
+        let w_link: proto.Writer = proto.Writer.new()
+        w_link.bytes(1, ltb)
+        w_link.bytes(2, lsb)
+        w_link.fixed32(6, in_flags)
+
+        let w_span: proto.Writer = proto.Writer.new()
+        w_span.bytes(1, tb)
+        w_span.bytes(2, sb)
+        w_span.bytes(4, pb)
+        w_span.string(5, "flag-check")
+        w_span.message(13, w_link.view_of())
+        w_span.fixed32(16, in_flags)
+
+        let wire = span_wire(std.enc.hex_str(w_span.view_of()))?
+        let dec: ExportTraceRequest = decode_export_trace_request(wire.view_of())?
+        let sp: SpanData = dec.resource_spans[0].scope_spans[0].spans[0]
+        let lk: Link = sp.links[0]
+        assert sp.parent_locality == want_loc
+        assert sp.otlp_flags() == want_flags
+        assert lk.locality() == want_loc
+        assert lk.locality_known == !(want_loc is .Unknown)
+        assert lk.context.span.is_remote == (want_loc is .Remote)
+        assert lk.otlp_flags() == want_flags
+
+        // Canonical inputs round trip byte-for-byte, including the omitted zero flags.
+        let re_wire: Vec<u8> = encode_export_trace_request(dec)
+        if in_flags == want_flags {
+            assert re_wire == wire
+        }
+        let re_dec: ExportTraceRequest = decode_export_trace_request(re_wire.view_of())?
+        let re_sp: SpanData = re_dec.resource_spans[0].scope_spans[0].spans[0]
+        assert re_sp.parent_locality == want_loc
+        assert re_sp.otlp_flags() == want_flags
+        assert re_sp.links[0].locality() == want_loc
+        assert re_sp.links[0].otlp_flags() == want_flags
+
+        // JSON encoder uses SpanData.otlp_flags and Link.otlp_flags and omits 0.
+        let js: str = encode_export_trace_json(re_dec)
+        let _ = std.json.Doc.parse(js)?
+        if want_flags == 0 {
+            assert !js.contains("\"flags\":")
+        } else {
+            assert js.contains("\"flags\":${want_flags},\"name\":\"flag-check\"")
+            assert js.contains("\"spanId\":\"0000000000000007\",\"flags\":${want_flags}}")
+        }
+    }
+}
+
+test "unknown link locality overrides a remote context in JSON and protobuf" {
+    let ctx = sample_context()
+    ctx.span.flags = 0
+    let remote = sample_context()
+    remote.span.span_id = std.log.SpanId.from_u64(7).get()?
+    remote.span.flags = TRACE_FLAG_SAMPLED
+    remote.span.is_remote = true
+    let span = SpanData {
+        name: "unknown", context: move ctx, parent_locality: .Unknown,
+        links: [Link { context: move remote, locality_known: false }],
+    }
+    let json = encode_spans_json(Resource {}, [span.clone()])
+    let id = span.context.span.span_id.to_hex()
+    assert json.contains("\"spanId\":\"$id\",\"name\":\"unknown\"")
+    assert json.contains(r#""spanId":"0000000000000007","flags":1}"#)
+    let req = decode_export_trace_request(encode_spans_proto(Resource {}, [move span]))?
+    let s = req.resource_spans[0].scope_spans[0].spans[0]
+    assert s.parent_span_id is .None
+    assert s.parent_locality == .Unknown
+    assert s.otlp_flags() == 0
+    assert !s.links[0].locality_known
+    assert !s.links[0].context.span.is_remote
+    assert s.links[0].otlp_flags() == 1
+}
+
 test "remote flags require the presence bit" {
     let s = read_span(with_ids("850101020000"))?
-    assert !s.parent_is_remote
+    assert s.parent_locality == .Unknown
     assert s.parent_span_id is .None
     assert s.context.span.flags == 1
     let link = field("6a", with_ids("3503030000"))

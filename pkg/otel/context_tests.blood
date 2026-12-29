@@ -82,6 +82,9 @@ test "traceparent preserves v00 flags and masks future flags" {
     assert ctx.span.flags == 3
     assert ctx.trace_state.is_empty()
     assert extract_trace_context_from_str(" \t$PARENT\t ", "").get()? == ctx
+    let with_state = extract_trace_context_from_str(PARENT, "a=1,b=2").get()?
+    assert with_state.span == ctx.span
+    assert with_state.trace_state == parse_tracestate("a=1,b=2")?
     let ids = "0123456789abcdeffedcba9876543210-0123456789abcdef"
     assert extract_trace_context_from_str("00-$ids-ff", "").get()?.span.flags == 255
     assert extract_trace_context_from_str("01-$ids-ff-ext", "").get()?.span.flags == 1
@@ -110,7 +113,8 @@ test "tracestate validates before allocation and evicts the oldest key" {
     state.delete("a")
     assert state.to_header() == "b=4,3@tenant=2"
     assert state.wire_len() == state.to_header().len()
-    for raw in ["A=v", "1=v", "a=b=c", "a=1,a=2", "missing"] { reject_state(raw) }
+    assert !is_valid_tracestate_key("A")
+    for raw in ["A=v", "1=v", "a=b=c", "a=1,b=2,a=3", "missing"] { reject_state(raw) }
     for value in ["x ", "x=y", "x,y"] {
         assert (try state.insert("a", value)) is .Err(.InvalidTraceState)
     }
@@ -242,6 +246,6 @@ test "baggage replaces malformed UTF-8 subparts but skips malformed escapes" {
         p.feed(wire)
         assert p.finish() == bag
     }
-    let bag = parse_baggage("a=%E9;p=q,a=%ZZ,a=%E,a=end%")
-    assert bag.to_header() == "a=%EF%BF%BD;p=q"
+    let bag = parse_baggage("a=%E9;p=q,a=%ZZ,a=%E,a=end%,after=1")
+    assert bag.to_header() == "a=%EF%BF%BD;p=q,after=1"
 }

@@ -203,6 +203,7 @@ pub fn push_lane_decls(
 }
 
 pub fn collect_ccall_decls(m: BirModule, mut memo: EmitMemo, target: LlvmTarget, sig: CSignature, mut set: Vec<EmitRow>) fails { BodyGap } {
+    c_b32_check_plain_i64(target, sig)?
     match sig.ret {
         CRet.NullableCStr => set.push(c_decl("llvm.memset.p0.i64", DECL_MEMSET))
         CRet.Handle { nullable } => if nullable { set.push(c_decl("llvm.memset.p0.i64", DECL_MEMSET)) }
@@ -237,7 +238,7 @@ pub fn collect_ccall_decls(m: BirModule, mut memo: EmitMemo, target: LlvmTarget,
         RtCSig { sym, ret: "void", params: "", attrs: "" }
     } else {
         let raw_ext = extern_c_sig(m, mut memo, target, sig)?
-        if pw is PtrWidth.B32 && c_b32_needs_trap(raw_ext.params, sig.symbol) { set.push(c_decl("llvm.trap", DECL_TRAP)) }
+        if pw is PtrWidth.B32 && c_b32_needs_trap(raw_ext.params, raw_ext.sym, sig) { set.push(c_decl("llvm.trap", DECL_TRAP)) }
         let ext = c_b32_abi(raw_ext, sig, pw)
         match runtime_c_sig_for(ext.sym, pw) {
             .Some(rt) if c_sig_compatible(rt, ext) => c_rt_sig_for_target(move rt, target)
@@ -433,14 +434,76 @@ pub fn c_b32_arg(nw: CB32Narrow, i: u64) -> Option<CB32Arg> {
     .None
 }
 
+priv fn c_b32_plain_gap(sym: str, slot: str, spelling: str) -> BodyGap {
+    BodyGap { reason: "$sym $slot uses plain $spelling on a 32-bit C ABI. Pointers, size_t and long are 32-bit, while uint64_t and int64_t are 64-bit. Use std.ffi.CSize, std.ffi.CSsize, std.ffi.CLong, std.ffi.CULong or std.ffi.Ptr for a C word or pointer, or std.ffi.CU64 (uint64_t) or std.ffi.CI64 (int64_t) for exactly 64 bits." }
+}
+
+/// Only fixed slots with a known C word conversion may use a plain 64-bit integer on ILP32.
+/// The indirect address is checked separately and never enters the C prototype.
+pub fn c_b32_check_plain_i64(target: LlvmTarget, sig: CSignature) fails { BodyGap } {
+    if !(target_ptr_width(target) is .B32) { return }
+    let sym: str = match sig.kind {
+        .RuntimeArg | .Address | .Block | .MsgSend | .ClassAddMethod => return
+        .Indirect => "@indirect"
+        .Plain => {
+            let name = target_c_symbol_alias(target, sig.symbol) ?? sig.symbol.clone()
+            if target_lacks_c_symbol(target, name) || name.starts_with("__blood_")
+                || name == "blood_rt_run_job" || name == "blood_arg" { return }
+            name
+        }
+    }
+    let fixed = match sig.variadic_from { .Some(n) => n.to_u64(), .None => sig.params.len() }
+    if fixed > sig.params.len() { fail BodyGap { reason: "invalid variadic boundary for $sym" } }
+    // No narrowed symbol returns a record, so an sret slot can never grant an exemption.
+    let nw: Option<CB32Narrow> = if sig.kind is .Plain && !(sig.ret is .StructVal) {
+        let n_proto: u64 = 0
+        for i in 0..fixed { n_proto += c_param_arg_count(sig.params[i], sig.kind) }
+        if sig.variadic_from is .Some { n_proto += 1 }
+        c_b32_narrow(sym, n_proto)
+    } else { .None }
+    let phys: u64 = 0
+    let first: u64 = if sig.kind is .Indirect { 1 } else { 0 }
+    for i in first..sig.params.len() {
+        let p = sig.params[i]
+        if p is .Int { scalar } | .ScalarPtr { scalar, .. } {
+            if scalar is .U64 | .I64 {
+                if !(i < fixed && nw is .Some(n) && c_b32_arg(n, phys) is .Some) {
+                    let slot = if i < fixed { "parameter $i" } else { "variadic parameter $i" }
+                    let word = scalar_spelling(scalar)
+                    fail c_b32_plain_gap(sym, slot, if p is .ScalarPtr { "mut $word" } else { word })
+                }
+            }
+        }
+        phys += c_param_arg_count(p, sig.kind)
+    }
+    if sig.ret is .Int { scalar } && scalar is .U64 | .I64 {
+        if !(nw is .Some(n) && c_b32_ret_word(n, sig) is .Some) {
+            fail c_b32_plain_gap(sym, "return type", scalar_spelling(scalar))
+        }
+    }
+}
+
+/// The prototype's i64 spelling alone cannot distinguish explicit 64-bit arguments from
+/// raw words. In particular, the ellipsis must never narrow the first variadic operand.
+priv fn c_b32_raw_arg(nw: CB32Narrow, sig: CSignature, slot: u64) -> Option<CB32Arg> {
+    let .Some(arg) = c_b32_arg(nw, slot) else { return .None }
+    let phys: u64 = 0
+    for p in sig.params {
+        if phys == slot && p is .Int { return .Some(arg) }
+        phys += c_param_arg_count(p, sig.kind)
+        if phys > slot { break }
+    }
+    .None
+}
+
 /// Whether a direct B32 call to `symbol` with `ext_params` guards any raw `i64` pointer or
 /// `size_t` operand via `@llvm.trap()` ([[CB32Arg.Ptr]] or [[CB32Arg.Size]]).
-priv fn c_b32_needs_trap(ext_params: str, symbol: str) -> bool {
+priv fn c_b32_needs_trap(ext_params: str, symbol: str, sig: CSignature) -> bool {
     let ps = c_sig_param_spans(ext_params)
     let Option.Some(nw) = c_b32_narrow(symbol, ps.len()) else { return false }
     for i in 0..ps.len() {
         let (lo, hi) = ps[i]
-        if ext_params[lo..hi] == "i64" && c_b32_arg(nw, i) is .Some(arg) {
+        if ext_params[lo..hi] == "i64" && c_b32_raw_arg(nw, sig, i) is .Some(arg) {
             match arg {
                 .Ptr | .Size => return true
                 .Trunc | .Saturate => ()
@@ -462,14 +525,14 @@ priv fn c_b32_abi(move ext: RtCSig, sig: CSignature, pw: PtrWidth) -> RtCSig {
     if !(pw is PtrWidth.B32) { return ext }
     let RtCSig { sym, ret: ext_ret, params: ext_params, attrs } = move ext
     let ps = c_sig_param_spans(ext_params)
-    let Option.Some(nw) = c_b32_narrow(sig.symbol, ps.len()) else {
+    let Option.Some(nw) = c_b32_narrow(sym, ps.len()) else {
         return RtCSig { sym, ret: ext_ret, params: ext_params, attrs }
     }
     let params_buf: str = ""
     let at: u64 = 0
     for i in 0..ps.len() {
         let (lo, hi) = ps[i]
-        if ext_params[lo..hi] == "i64" && c_b32_arg(nw, i) is .Some(arg) {
+        if ext_params[lo..hi] == "i64" && c_b32_raw_arg(nw, sig, i) is .Some(arg) {
             params_buf.push(ext_params[at..lo])
             params_buf.push(if arg is CB32Arg.Ptr { "ptr" } else { "i32" })
             at = hi

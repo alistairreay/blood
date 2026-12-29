@@ -100,6 +100,8 @@ typedef struct LinuxShell {
     float         ui_scale;
     float         min_w_pt;
     float         min_h_pt;
+    bool          maximized; // opah: from xdg_toplevel.configure
+    bool          client_decorated;
     bool          fullscreen; // as last asked for; a hidden Wayland window comes back this way
     bool          animating;
     atomic_bool   dead;
@@ -138,6 +140,10 @@ typedef struct LinuxShell {
     uint32_t              wl_seat_ver;
     struct wl_keyboard   *wl_kbd;
     struct wl_pointer    *wl_ptr;
+    struct wl_touch      *wl_touch;
+    bool                  direct_touch, touch_active, touch_drag;
+    int32_t               touch_id;
+    double                touch_x, touch_y;
     struct wp_cursor_shape_manager_v1 *cur_mgr;
     struct wp_cursor_shape_device_v1 *cur_dev;
     uint32_t              cur_kind;
@@ -302,6 +308,11 @@ UI_LINUX_INTERNAL int      ui_linux_poll_fds(LinuxShell *s, uint64_t host, struc
 UI_LINUX_INTERNAL void     drain_wake(LinuxShell *s);
 UI_LINUX_INTERNAL void     set_focus(LinuxShell *s, bool on);
 UI_LINUX_INTERNAL int32_t  clamp_fp16(double v);
+// opah: forward thumb buttons and window frame requests from the host.
+UI_LINUX_INTERNAL void     push_side_button(LinuxShell *s, bool forward);
+UI_LINUX_INTERNAL uint64_t wayland_grab(LinuxShell *s, uint32_t edge);
+UI_LINUX_INTERNAL uint64_t wayland_frame_act(LinuxShell *s, uint32_t what);
+UI_LINUX_INTERNAL uint64_t x11_place(LinuxShell *s, uint32_t what, float x, float y, float w, float h, float keep);
 UI_LINUX_INTERNAL void     push_point(LinuxShell *s, uint32_t kind, uint32_t mods, double x_pt, double y_pt);
 UI_LINUX_INTERNAL float    ui_scale_of(const LinuxShell *s);
 UI_LINUX_INTERNAL float    effective_scale(const LinuxShell *s);

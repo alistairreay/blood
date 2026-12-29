@@ -1544,6 +1544,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                 if (x11_button_code(bp->detail, &btn)) {
                     push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | (btn << UI_BUTTON_SHIFT),
                         bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
+                } else if (type == XCB_BUTTON_PRESS && (bp->detail == 8 || bp->detail == 9)) {
+                    push_side_button(s, bp->detail == 9);
                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
                     // EV_SCROLL carries no point; emit EV_MOVE first with the same timestamp so
                     // the wheel hits the event's logical position with no tick in between.
@@ -1967,6 +1969,51 @@ UI_LINUX_INTERNAL void x11_set_title(LinuxShell *s) {
         xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, net_wm_name, utf8_str, 8, tlen, s->title);
     }
     xcb_flush(s->xcb);
+}
+
+static void x11_set_atoms(LinuxShell *s, const char *name, const char *a, const char *b) {
+    xcb_atom_t v[2] = { intern(s->xcb, a), b ? intern(s->xcb, b) : XCB_ATOM_NONE };
+    xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, intern(s->xcb, name), XCB_ATOM_ATOM, 32, b ? 2 : 1, v);
+}
+
+// opah: see blood_ui_window_place. The kind of window is set before it is shown.
+UI_LINUX_INTERNAL uint64_t x11_place(LinuxShell *s, uint32_t what, float x, float y, float w, float h, float keep) {
+    if (!s->xcb || !s->xwin) return 0;
+    float es = effective_scale(s);
+    if (what == 0) return ((uint64_t)((float)s->xscr_w / es) << 32) | (uint64_t)((float)s->xscr_h / es);
+    if (what == 4) {
+        xcb_client_message_event_t cm;
+        memset(&cm, 0, sizeof(cm));
+        cm.response_type = XCB_CLIENT_MESSAGE;
+        cm.format = 32;
+        cm.window = s->xwin;
+        cm.type = intern(s->xcb, "_NET_ACTIVE_WINDOW");
+        cm.data.data32[0] = 2; // (as a pager: a dock is given no keys by a click)
+        xcb_send_event(s->xcb, 0, s->xroot, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY, (const char *)&cm);
+        xcb_flush(s->xcb);
+        return 1;
+    }
+    if (what == 1) {
+        x11_set_atoms(s, "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_DOCK", NULL);
+        x11_set_atoms(s, "_NET_WM_STATE", "_NET_WM_STATE_ABOVE", "_NET_WM_STATE_STICKY");
+        uint32_t strut[12] = { 0 };
+        strut[3] = (uint32_t)lroundf(keep * es);
+        strut[10] = (uint32_t)lroundf(x * es);
+        strut[11] = (uint32_t)lroundf((x + w) * es) - 1u;
+        xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, intern(s->xcb, "_NET_WM_STRUT"), XCB_ATOM_CARDINAL, 32, 4, strut);
+        xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, intern(s->xcb, "_NET_WM_STRUT_PARTIAL"), XCB_ATOM_CARDINAL, 32, 12, strut);
+    }
+    if (what == 2) {
+        x11_set_atoms(s, "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_DESKTOP", NULL);
+        x11_set_atoms(s, "_NET_WM_STATE", "_NET_WM_STATE_BELOW", "_NET_WM_STATE_STICKY");
+    }
+    // (USPosition and PPosition: the window manager leaves the place to the program)
+    uint32_t hints[18] = { 1u | 4u };
+    xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 32, 18, hints);
+    uint32_t v[4] = { (uint32_t)lroundf(x * es), (uint32_t)lroundf(y * es), (uint32_t)lroundf(w * es), (uint32_t)lroundf(h * es) };
+    xcb_configure_window(s->xcb, s->xwin, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, v);
+    xcb_flush(s->xcb);
+    return 1;
 }
 
 UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s) {

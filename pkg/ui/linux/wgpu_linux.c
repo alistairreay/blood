@@ -2694,6 +2694,7 @@ float ui_text_measure(
     unsigned int count = 0;
     const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
     const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
+    bool lacks = false;
     double w_px = 0.0;
     for (unsigned int i = 0; i < count; i++) {
         uint32_t cl = info[i].cluster;
@@ -2710,6 +2711,7 @@ float ui_text_measure(
             }
             continue;
         }
+        if (info[i].codepoint == 0u) lacks = true;
         if (info[i].codepoint == 0u && fb && fb->used) {
             FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
             if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
@@ -2719,6 +2721,9 @@ float ui_text_measure(
         }
         w_px += (double)pos[i].x_advance / 64.0;
     }
+    // opah: use the drawing shaper for fallback glyphs.
+    float drawn = 0.0f;
+    if (lacks && !custom_family && ui_text_advance(t, sc, face, size_milli, text, (uint32_t)text_len, &drawn)) w_px = drawn;
     float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
     if (cacheable) {
         ui_measure_width_store(

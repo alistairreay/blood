@@ -378,6 +378,11 @@ UI_LINUX_INTERNAL int32_t clamp_fp16(double v) {
     return (int32_t)llround(scaled);
 }
 
+// opah: the thumb buttons go back and forward, as Alt+Left and Alt+Right do; the program has one way to do each.
+UI_LINUX_INTERNAL void push_side_button(LinuxShell *s, bool forward) {
+    ui_linux_push(s, (HostEvent){ .kind = EV_KEY, .mods = MOD_ALT, .a = forward ? UI_KEY_RIGHT : UI_KEY_LEFT, .t_ns = mono_ns() });
+}
+
 UI_LINUX_INTERNAL void push_point(LinuxShell *s, uint32_t kind, uint32_t mods, double x_pt, double y_pt) {
     push(s, (HostEvent){ .kind = kind, .mods = mods, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() });
 }
@@ -786,6 +791,10 @@ uint64_t blood_linux_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t
     return blood_linux_open_kind(w, h, title, title_len, 0);
 }
 
+// opah: scoped to Window.open_framed on this thread, leaving ordinary panels on Wayland.
+static _Thread_local bool framed_open;
+void blood_linux_stage_frame(uint64_t enabled) { framed_open = enabled != 0; }
+
 // Opens the window; with UI_WINDOW_START_HIDDEN it stays unmapped (no buffer reaches a Wayland
 // surface, no map request an X11 one) until blood_linux_set_visible(host, 1).
 uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uint64_t title_len, uint64_t kind) {
@@ -802,6 +811,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
     if (!s) return 0;
     uint64_t base_kind = kind & UI_WINDOW_KIND_MASK;
     bool start_hidden = (kind & UI_WINDOW_START_HIDDEN) != 0;
+    s->direct_touch = framed_open;
     s->is_overlay = base_kind == UI_WINDOW_OVERLAY_HUD;
     s->is_panel = base_kind == UI_WINDOW_FLOATING_PANEL || s->is_overlay;
     s->no_key = (kind & UI_WINDOW_NO_KEY) != 0 || s->is_overlay;
@@ -860,7 +870,10 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
         if (!s->no_key) compose_open(s);
         const char *wl = getenv("WAYLAND_DISPLAY");
         const char *x = getenv("DISPLAY");
-        ok = (wl && wl[0] && open_wayland(s)) || (x && x[0] && open_x11(s));
+        // Only the dock and desktop need absolute placement through X11/Xwayland.
+        bool placed = framed_open && s->is_panel && x && x[0];
+        ok = (placed && open_x11(s)) || (wl && wl[0] && open_wayland(s))
+            || (!placed && x && x[0] && open_x11(s));
         if (!ok) fprintf(stderr, "ui linux: no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) display to open a window on\n");
     }
     if (!ok) {
@@ -1815,6 +1828,24 @@ uint64_t blood_linux_screenshot(uint64_t host, const uint8_t *path, uint64_t pat
     return ui_gpu_save_png(s->gpu, cpath) ? 1u : 0u;
 }
 
+// opah: see wayland_grab. `what`: 0 whether the window must draw its own frame, 1 minimize, 2 maximize or back.
+uint64_t blood_ui_window_grab(uint64_t host, uint64_t edge) {
+    BORROW_SHELL(s, host);
+    return s && !s->dead && s->kind == UI_SURFACE_WAYLAND ? wayland_grab(s, (uint32_t)edge) : 0u;
+}
+// `what`: 0 the size of the screen (width << 32 | height), 1 a dock that keeps `keep` points of the screen's lower edge free, 2 the desktop, under
+// all windows, 3 only another place, 4 the keys, please.
+uint64_t blood_ui_window_place(uint64_t host, uint64_t what, float x, float y, float w, float h, float keep) {
+    BORROW_SHELL(s, host);
+    return s && !s->dead && s->kind == UI_SURFACE_XCB ? x11_place(s, (uint32_t)what, x, y, w, h, keep) : 0u;
+}
+uint64_t blood_ui_window_frame(uint64_t host, uint64_t what) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0u;
+    if (what == 0u) return (s->deco == NULL || s->client_decorated) ? 1u : 0u;
+    return wayland_frame_act(s, (uint32_t)what);
+}
+
 uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx) {
     BORROW_SHELL(s, host);
     return s && s->gpu && ui_gpu_post_next(s->gpu, fn, ctx);
@@ -2574,6 +2605,14 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
 uint64_t blood_linux_close(uint64_t host) {
     if (host != 0) errno = ENOSYS;
     return 0;
+}
+
+// opah: no native frame when built without desktop headers.
+void blood_linux_stage_frame(uint64_t enabled) { (void)enabled; }
+uint64_t blood_ui_window_grab(uint64_t host, uint64_t edge) { (void)host; (void)edge; return 0; }
+uint64_t blood_ui_window_frame(uint64_t host, uint64_t what) { (void)host; (void)what; return 0; }
+uint64_t blood_ui_window_place(uint64_t host, uint64_t what, float x, float y, float w, float h, float keep) {
+    (void)host; (void)what; (void)x; (void)y; (void)w; (void)h; (void)keep; return 0;
 }
 
 // Unified WindowHost ABI (blood_ui_*, headless build without Wayland/XCB headers).

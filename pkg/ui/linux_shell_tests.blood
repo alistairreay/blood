@@ -343,7 +343,7 @@ test "every C file in pkg/ui/linux compiles under clang-23 -std=c23 -Wall -Wextr
     }
 }
 
-test "a Linux shell built without wgpu reports how to rebuild before trying a display" {
+test "a Linux shell built without GPU backends reports how to rebuild before trying a display" {
     if std.os.target_os() != 0u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let flags = match pkg_flags("--cflags")? { .Some(value) => value, .None => return }
@@ -357,7 +357,7 @@ int main(void) {
     return blood_linux_open(1, 1, NULL, 0) != 0 || errno != ENOSYS;
 }
 "#)?
-        let argv: Vec<str> = [cc_bin(), "-std=c23", "-I.", "-DUI_LINUX_HAS_WGPU=0", "-ffunction-sections", "-Wl,--gc-sections"]
+        let argv: Vec<str> = [cc_bin(), "-std=c23", "-I.", "-DUI_LINUX_HAS_WGPU=0", "-DUI_LINUX_HAS_GLES2=0", "-ffunction-sections", "-Wl,--gc-sections"]
         for f in flags { argv.push(f.clone()) }
         argv.push(src)
         argv.push("-o")
@@ -2769,6 +2769,12 @@ static void emit_range(
 }
 
 "##
+        // opah: emit_wrapped also selects logical lines for mixed-direction text.
+        let rtl_start = text.find("typedef enum { WAY_LEFT,") ?? 0
+        let rtl_end = text.find("static void set_levels(") ?? 0
+        assert rtl_start > 0 && rtl_end > rtl_start
+        source.push("#include \"pkg/ui/ui_ime.h\"\n#define SHAPE_INIT_CAP 4096u\n")
+        source.push(text[rtl_start..rtl_end])
         source.push(text[help_start..help_end])
         source.push(text[start_ix..end_ix])
         source.push(r##"
@@ -9348,7 +9354,7 @@ test "Linux shell lowers IconRun entries to centered TextRuns with safe clip/tex
         let set_after: str = gpu[(set_first + 1u64)..gpu.len].clone()
         assert set_after.contains("void ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count) {")
 
-        let h_ix = sh_c.find("static void *linux_ensure_buf(") ?? 0
+        let h_ix = sh_c.find("static void *linux_alloc_aligned16(") ?? 0
         let h_end = sh_c.find("// Every slice is lent for this call only: ui_gpu_render copies them, and keeps no pointer.") ?? 0
         assert h_ix > 0 && h_end > h_ix
 

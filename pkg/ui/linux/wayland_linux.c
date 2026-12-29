@@ -702,7 +702,10 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, 
     LinuxShell *s = d;
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
     uint32_t btn = 0u;
-    if (wayland_button_code(button, &btn)) {
+    // opah: BTN_SIDE/BACK and BTN_EXTRA/FORWARD.
+    if (button >= 0x113u && button <= 0x116u && state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        push_side_button(s, button == 0x114u || button == 0x115u);
+    } else if (wayland_button_code(button, &btn)) {
         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
         uint8_t bit = (uint8_t)(1u << btn);
         if (pressed) s->ptr_buttons |= bit; else s->ptr_buttons &= (uint8_t)~bit;
@@ -728,6 +731,67 @@ static const struct wl_pointer_listener ptr_l = {
     .enter = ptr_enter, .leave = ptr_leave, .motion = ptr_motion, .button = ptr_button, .axis = ptr_axis,
     .frame = ptr_frame, .axis_source = ptr_source, .axis_stop = ptr_stop, .axis_discrete = ptr_discrete,
 };
+
+// opah: keep a contact over its initial hit target. A drag never clicks a file.
+// Only a completed tap synthesizes a press, so cancellation cannot leave it held.
+static void touch_down(void *data, struct wl_touch *touch, uint32_t serial, uint32_t time,
+                       struct wl_surface *surface, int32_t id, wl_fixed_t x, wl_fixed_t y) {
+    (void)touch; (void)time;
+    LinuxShell *s = data;
+    if (surface != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
+    if (s->touch_active) { s->touch_active = false; return; }
+    wl_clip_set_serial(s, serial);
+    s->touch_active = true;
+    s->touch_drag = false;
+    s->touch_id = id;
+    s->touch_x = wl_fixed_to_double(x) / ui_scale_of(s);
+    s->touch_y = wl_fixed_to_double(y) / ui_scale_of(s);
+    push_point(s, EV_MOVE, 0, s->touch_x, s->touch_y);
+}
+
+static void touch_motion(void *data, struct wl_touch *touch, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y) {
+    (void)touch; (void)time;
+    LinuxShell *s = data;
+    if (!s->touch_active || s->touch_id != id) return;
+    double next = wl_fixed_to_double(y) / ui_scale_of(s);
+    double dy = next - s->touch_y;
+    if (!s->touch_drag && fabs(dy) < 6.0) {
+        if (fabs(wl_fixed_to_double(x) / ui_scale_of(s) - s->touch_x) >= 6.0) s->touch_active = false;
+        return;
+    }
+    s->touch_drag = true;
+    s->touch_y = next;
+    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = UI_WHEEL_PRECISE,
+                                  .b = clamp_fp16(dy), .t_ns = mono_ns() });
+}
+
+static void touch_up(void *data, struct wl_touch *touch, uint32_t serial, uint32_t time, int32_t id) {
+    (void)touch; (void)serial; (void)time;
+    LinuxShell *s = data;
+    if (!s->touch_active || s->touch_id != id) return;
+    s->touch_active = false;
+    if (s->touch_drag || !ui_shell_core_is_visible(&s->core)) return;
+    uint32_t mods = xkb_mods(s->xkb_st);
+    push_point(s, EV_DOWN, mods, s->touch_x, s->touch_y);
+    push_point(s, EV_UP, mods, s->touch_x, s->touch_y);
+}
+
+static void touch_frame(void *data, struct wl_touch *touch) { (void)data; (void)touch; }
+static void touch_cancel(void *data, struct wl_touch *touch) {
+    (void)touch;
+    ((LinuxShell *)data)->touch_active = false;
+}
+// The seat is bound at v5 or earlier, before touch shape and orientation.
+static const struct wl_touch_listener touch_l = {
+    .down = touch_down, .motion = touch_motion, .up = touch_up, .frame = touch_frame, .cancel = touch_cancel,
+};
+static void release_wl_touch(LinuxShell *s) {
+    if (!s->wl_touch) return;
+    if (s->wl_seat_ver >= 3u) wl_touch_release(s->wl_touch);
+    else wl_touch_destroy(s->wl_touch);
+    s->wl_touch = NULL;
+    s->touch_active = false;
+}
 
 static void release_wl_keyboard(LinuxShell *s) {
     if (!s->wl_kbd) return;
@@ -756,6 +820,14 @@ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
         }
     } else if (s->wl_kbd) {
         release_wl_keyboard(s);
+    }
+    if (s->direct_touch && !s->ignores_mouse && (caps & WL_SEAT_CAPABILITY_TOUCH)) {
+        if (!s->wl_touch) {
+            s->wl_touch = wl_seat_get_touch(seat);
+            if (s->wl_touch) wl_touch_add_listener(s->wl_touch, &touch_l, s);
+        }
+    } else {
+        release_wl_touch(s);
     }
     if (!s->ignores_mouse && (caps & WL_SEAT_CAPABILITY_POINTER)) {
         if (!s->wl_ptr) {
@@ -854,8 +926,10 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
     s->pending_w = w;
     s->pending_h = h;
     s->pending_full = false;
+    s->maximized = false;
     const uint32_t *st;
     wl_array_for_each(st, states) {
+        if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED) s->maximized = true;
         if (*st == XDG_TOPLEVEL_STATE_FULLSCREEN) s->pending_full = true;
     }
 }
@@ -999,7 +1073,10 @@ static const struct zwp_text_input_v3_listener ti_l = {
 };
 #endif
 
-static void deco_configure(void *d, struct zxdg_toplevel_decoration_v1 *deco, uint32_t mode) { (void)d; (void)deco; (void)mode; }
+static void deco_configure(void *d, struct zxdg_toplevel_decoration_v1 *deco, uint32_t mode) {
+    (void)deco;
+    ((LinuxShell *)d)->client_decorated = mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+}
 static const struct zxdg_toplevel_decoration_v1_listener deco_l = { .configure = deco_configure };
 
 static void layer_configure(void *data, struct zwlr_layer_surface_v1 *surface,
@@ -1194,6 +1271,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     wayland_drop_frame(s);
     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
     release_wl_keyboard(s);
+    release_wl_touch(s);
     release_wl_pointer(s);
     if (s->cur_mgr) { wp_cursor_shape_manager_v1_destroy(s->cur_mgr); s->cur_mgr = NULL; }
     s->cur_kind = UI_CURSOR_DEFAULT;
@@ -1442,6 +1520,30 @@ UI_LINUX_INTERNAL void wayland_set_title(LinuxShell *s) {
     if (!s || !s->xdg_top) return;
     xdg_toplevel_set_title(s->xdg_top, s->title);
     if (s->wl_dpy && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+}
+
+// opah: a frame of the window's own, for compositors that draw none (GNOME). `edge` 0 moves the
+// window with the held button; 1 top, 2 bottom, 4 left, 8 right and their sums resize it.
+UI_LINUX_INTERNAL uint64_t wayland_grab(LinuxShell *s, uint32_t edge) {
+    WlClipState *cs = wl_clip_find(s);
+    if (!cs || !cs->has_serial || !s->wl_seat || !s->xdg_top) return 0u;
+    if (edge == 0u) xdg_toplevel_move(s->xdg_top, s->wl_seat, cs->last_serial);
+    else xdg_toplevel_resize(s->xdg_top, s->wl_seat, cs->last_serial, edge);
+    // The compositor keeps the pointer from here on, its release too: end the press here.
+    s->ptr_buttons &= (uint8_t)~1u;
+    push_point(s, EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+    (void)wl_display_flush(s->wl_dpy);
+    return 1u;
+}
+UI_LINUX_INTERNAL uint64_t wayland_frame_act(LinuxShell *s, uint32_t what) {
+    if (!s->xdg_top) return 0u;
+    if (what == 1u) xdg_toplevel_set_minimized(s->xdg_top);
+    if (what == 2u) {
+        if (s->maximized) xdg_toplevel_unset_maximized(s->xdg_top);
+        else xdg_toplevel_set_maximized(s->xdg_top);
+    }
+    (void)wl_display_flush(s->wl_dpy);
+    return 1u;
 }
 
 UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {

@@ -68,10 +68,22 @@ pub fn RunDriver.after_on<Msg>(mut d: RunDriver, mut w: ui.Scene<Msg>) -> ui.eng
 }
 
 priv fn run_present<Msg>(mut sh: ui.Window, mut w: ui.Scene<Msg>, kind: FrameKind) needs { ui.WindowHost } {
-    let active = w.wants_frame()
+    // opah: poll timers directly without spinning the display link.
+    let active = w.wants_frame_now()
     if !(kind is FrameKind.Idle) || sh.has_pending_submit() || sh.needs_active_disarm(active) {
-        let _ = ui.present_with_anim(mut sh, mut w, kind, active, w.wants_frame_now())
+        let _ = ui.present_with_anim(mut sh, mut w, kind, active, active)
     }
+}
+
+/// How long to sleep for events, at most `wait_ms`: a frame while something moves, or until the next timer.
+priv fn quiet_wait<Msg>(w: ui.Scene<Msg>, wait_ms: u64) -> u64 needs { ui.WindowHost } {
+    let wait = if w.wants_frame_now() { std.num.min<u64>(wait_ms, 16) } else { wait_ms }
+    if w.next_deadline_ns() is .Some(due) {
+        let now = ui.WindowHost.now_ns()
+        let left = if due > now { (due - now) / 1000000 + 1 } else { 0 }
+        wait = std.num.min<u64>(wait, left)
+    }
+    wait
 }
 
 priv fn run_advance<Msg: std.Clone>(
@@ -108,9 +120,18 @@ priv fn run_advance<Msg: std.Clone>(
         }
         if d.poll_i >= d.poll_n {
             d.poll_i = 0u64
+            let wait = quiet_wait(w, wait_ms)
             d.poll_n = {
                 let into: [HostEvent] = std.buf.slice_mut<HostEvent>(mut d.ev, 0u64, 32u64)
-                sh.poll_window(wait_ms, mut into, mut w, text)
+                sh.poll_window(wait, mut into, mut w, text)
+            }
+            if d.poll_n == 0 && w.next_deadline_ns() is .Some(due) {
+                let now = ui.WindowHost.now_ns()
+                if due <= now {
+                    let into: [HostEvent] = std.buf.slice_mut<HostEvent>(mut d.ev, 0u64, 32u64)
+                    into[0] = HostEvent { kind: EV_TICK, mods: 0, a: 0, b: 0, t_ns: now }
+                    d.poll_n = 1
+                }
             }
         }
         while d.poll_i < d.poll_n {
@@ -299,4 +320,41 @@ pub fn run<S, Msg: std.Clone + std.Storable>(
     }
     done = true
     0u8
+}
+
+/// opah: [[Window.run_with]] whose `on` also gets the window (for images, the title and the clipboard), whose `draw` may keep
+/// the size it draws at in the state, and that sleeps
+/// until the next event while nothing moves and no timer runs.
+@inline
+pub fn Window.run_host<S, Msg: std.Clone + std.Storable>(
+    mut sh: ui.Window,
+    mut w: ui.Scene<Msg>,
+    mut state: S,
+    move start: Msg,
+    draw: |mut S, mut ui.View<Msg>| -> () from { draw },
+    on: |mut ui.Window, mut S, move Msg, mut ui.Cmds<Msg>| -> () from { on },
+) needs { ui.WindowHost } {
+    if !sh.is_open() { return }
+    w.later.push(ui.engine.Later<Msg> { due_ns: 0, msg: move start })
+    let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, 16)
+    let done = false
+    defer { if !done { drv.abort(mut w) } }
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => {
+                draw(mut state, mut w.draft)
+                let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut w, 1000)
+                drv = move next_d
+                pump = move next_p
+            }
+            .On { msg } => {
+                let sink = dispatch_prepare(mut w)
+                on(mut sh, mut state, move msg, mut sink)
+                dispatch_enqueue(mut w, move sink)
+                pump = drv.after_on(mut w)
+            }
+        }
+    }
+    done = true
 }

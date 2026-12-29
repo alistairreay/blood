@@ -732,7 +732,8 @@ test "split-block for-loop temp provenance, literal bounds, bit-count/mask/rem R
     // `vb_accum_rhs_span` accepts unsigned `Const` (used by `MonotoneUp` mixed-step accumulators).
     let f_k5 = vdw_rhs_loop(Option.Some(1000), 4, compiler.BirBinOp.IntAddChecked)
     let empty_lw = LoopWrites { stores: [], store_cnt: [], bad_write: [], bad_accum: [], multi_in_blk: [], step_exit_bad: [] }
-    assert vb_accum_rhs_span(types, f_k5, vbx_cfg(f_k5), [], 0, empty_lw, .None, 7, 0) is Option.Some(Span.Unsigned { bits: 64, lo: 5, hi: 5 })
+    let empty_pool = bir_pool_new()
+    assert vb_accum_rhs_span(types, f_k5, vbx_cfg(f_k5), empty_pool, [], 0, empty_lw, .None, 7, 0) is Option.Some(Span.Unsigned { bits: 64, lo: 5, hi: 5 })
     // Zero divisor `x % 0` is rejected in both modes.
     let inf_z = infer_bir(types.clone(), vdw_rhs_loop(Option.Some(1000), 3, compiler.BirBinOp.IntAddChecked))
     assert inf_z.blocks[2].insts[4].op is compiler.BirOp.Binary { op: compiler.BirBinOp.IntAddChecked, .. }
@@ -759,10 +760,10 @@ test "split-block for-loop temp provenance, literal bounds, bit-count/mask/rem R
         ], compiler.BirTerminator.Return { value: 7, origin: Option.None }),
     ])
     let cfg_s = vbx_cfg(f_signed)
-    assert vb_accum_rhs_span(types, f_signed, cfg_s, [], 0, empty_lw, .None, 2, 0) is Option.Some(Span.Signed { bits: 64, lo: 0, hi: 7 })
-    assert vb_accum_rhs_span(types, f_signed, cfg_s, [], 0, empty_lw, .None, 3, 0) is Option.None
-    assert vb_accum_rhs_span(types, f_signed, cfg_s, [], 0, empty_lw, .None, 7, 0) is Option.Some(Span.Unsigned { bits: 64, lo: 0, hi: 6 })
-    assert vb_accum_rhs_span(types, f_signed, cfg_s, [], 0, empty_lw, .None, 9, 0) is Option.None
+    assert vb_accum_rhs_span(types, f_signed, cfg_s, empty_pool, [], 0, empty_lw, .None, 2, 0) is Option.Some(Span.Signed { bits: 64, lo: 0, hi: 7 })
+    assert vb_accum_rhs_span(types, f_signed, cfg_s, empty_pool, [], 0, empty_lw, .None, 3, 0) is Option.None
+    assert vb_accum_rhs_span(types, f_signed, cfg_s, empty_pool, [], 0, empty_lw, .None, 7, 0) is Option.Some(Span.Unsigned { bits: 64, lo: 0, hi: 6 })
+    assert vb_accum_rhs_span(types, f_signed, cfg_s, empty_pool, [], 0, empty_lw, .None, 9, 0) is Option.None
 
     // `vb_transfer_inst_fast` bounds bit counts to `0..=bits` including zero input, all-ones, and signed `i8` (0..=8).
     let f_bc = vdw_fn([], [3, 3, 3, 3, 6, 6], [
@@ -4693,7 +4694,7 @@ test "trip-bounded accumulator proves for-loop cursor copies, signed spans, and 
     let caps_mut = vb_cap_map(types, f_mut)
     let btw_mut: Vec<bool> = [false, true, true, true, true, false]
     let lw_mut = vb_loop_scan(f_mut, cfg_mut, caps_mut, vb_build_write_info(types, f_mut, caps_mut, true), btw_mut, 1)
-    assert vb_accum_rhs_span(types, f_mut, cfg_mut, btw_mut, 1, lw_mut, .Some((1u32, Span.Unsigned { bits: 64, lo: 0, hi: 10 })), 9, 0) is .None
+    assert vb_accum_rhs_span(types, f_mut, cfg_mut, bir_pool_new(), btw_mut, 1, lw_mut, .Some((1u32, Span.Unsigned { bits: 64, lo: 0, hi: 10 })), 9, 0) is .None
     vdw_assert_accum_verdict(types, f_mut, 4, 2, .IntAddChecked)
 
     // Same-block overwrite: `cur = i; cur = u64.MAX / 2 + 1; sum += cur` -> must stay checked.
@@ -4720,4 +4721,158 @@ test "trip-bounded accumulator proves for-loop cursor copies, signed spans, and 
         ],
     )
     vdw_assert_accum_verdict(types, f_same, 2, 6, .IntAddChecked)
+}
+
+/// Builds a local `Vec<u64>` (`WrapBuf`, type 7 in `vt_c25_mod`) sum loop over `0..4`:
+/// `v = Vec.filled(4, 0); v[0] = 100; v.push(200)`, optionally writing `u64.MAX / 2 + 1` in-loop.
+priv fn vdw_elem_vec_sum_fn(init_sum: u64, oob_write: bool) -> compiler.BirFunction {
+    let p_v = vdw_place(0)
+    let p_f0 = compiler.BirPlace { root: 0, projections: [.Field { field_idx: 0, field_ty: 6 }] }
+    // slots: 0=v(Vec<u64>), 1=i(u64), 2=sum(u64)
+    let slots: Vec<compiler.BirSlot> = [vdw_slot(0, 7), vdw_slot(1, 2), vdw_slot(2, 2)]
+    let regs: Vec<u32> = [2, 2, 6, 7, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 0]
+    let body: Vec<compiler.BirInst> = [
+        vdw_inst(.LoadPlace { dst: 10, place: vdw_place(1) }),
+    ]
+    if oob_write {
+        body.push(vdw_u64(11, std.u64.MAX / 2 + 1))
+        body.push(vdw_inst(.BufSet { place: p_f0.clone(), index: 10, elem: 11, bounds: .Checked, taken: false }))
+    }
+    body.push(vdw_inst(.BufGet { dst: 12, source: .Place { place: p_f0.clone() }, index: 10, bounds: .Checked, take: false }))
+    body.push(vdw_inst(.LoadPlace { dst: 13, place: vdw_place(2) }))
+    body.push(vdw_inst(.Binary { operand_ty: 2, dst: 14, op: .IntAddChecked, lhs: 13, rhs: 12 }))
+    body.push(vdw_inst(.StorePlace { place: vdw_place(2), src: 14 }))
+    body.push(vdw_u64(15, 1))
+    body.push(vdw_inst(.Binary { operand_ty: 2, dst: 16, op: .IntAddChecked, lhs: 10, rhs: 15 }))
+    body.push(vdw_inst(.StorePlace { place: vdw_place(1), src: 16 }))
+    vdw_fn(slots, regs, [
+        vdw_blk(0, [
+            vdw_u64(0, 4),
+            vdw_u64(1, 0),
+            vdw_inst(.BufFilled { dst: 2, count: 0, elem_ty: 2, elem: 1 }),
+            vdw_inst(.MakeStruct { dst: 3, struct_hash: 10, fields: [2] }),
+            vdw_inst(.StorePlace { place: p_v, src: 3 }),
+            vdw_u64(4, 100),
+            vdw_inst(.BufSet { place: p_f0.clone(), index: 1, elem: 4, bounds: .Checked, taken: false }),
+            vdw_u64(5, 200),
+            vdw_inst(.BufPush { place: p_f0, elem: 5 }),
+            vdw_u64(6, init_sum),
+            vdw_inst(.StorePlace { place: vdw_place(1), src: 1 }),
+            vdw_inst(.StorePlace { place: vdw_place(2), src: 6 }),
+        ], .Jump { target: 1 }),
+        vdw_blk(1, [
+            vdw_inst(.LoadPlace { dst: 7, place: vdw_place(1) }),
+            vdw_u64(8, 4),
+            vdw_inst(.Binary { operand_ty: 2, dst: 9, op: .Lt, lhs: 7, rhs: 8 }),
+        ], .Branch { cond: 9, then_bb: 2, else_bb: 3, weights: .None }),
+        vdw_blk(2, body, .Jump { target: 1 }),
+        vdw_blk(3, [vdw_unit(17)], .Return { value: 17, origin: .None }),
+    ])
+}
+
+/// Builds a local `[i64; 3]` array (type 13 in `vt_c25_mod`) sum loop with `[e0, e1, e2]`.
+priv fn vdw_elem_i64_arr_sum_fn(e0: i64, e1: i64, e2: i64, init_sum: i64) -> compiler.BirFunction {
+    let p_a = vdw_place(0)
+    // slots: 0=a([i64; 3]), 1=i(u64), 2=sum(i64)
+    let slots: Vec<compiler.BirSlot> = [vdw_slot(0, 13), vdw_slot(1, 2), vdw_slot(2, 3)]
+    let regs: Vec<u32> = [3, 13, 2, 2, 2, 3, 3, 3, 2, 2, 1, 2, 3, 3, 3, 2, 2, 0]
+    let p_i1 = compiler.BirPlace { root: 0, projections: [.Index { index: 3, elem_ty: 3, bounds: .Checked }] }
+    let p_i2 = compiler.BirPlace { root: 0, projections: [.Index { index: 4, elem_ty: 3, bounds: .Checked }] }
+    let p_ii = compiler.BirPlace { root: 0, projections: [.Index { index: 11, elem_ty: 3, bounds: .Checked }] }
+    vdw_fn(slots, regs, [
+        vdw_blk(0, [
+            vdw_i64(0, e0.to_u64()),
+            vdw_inst(.MakeArrayRepeat { dst: 1, elem_ty: 3, len: 3, elem: 0 }),
+            vdw_inst(.StorePlace { place: p_a, src: 1 }),
+            vdw_u64(2, 0), vdw_u64(3, 1), vdw_u64(4, 2),
+            vdw_i64(5, e1.to_u64()),
+            vdw_inst(.StorePlace { place: p_i1, src: 5 }),
+            vdw_i64(6, e2.to_u64()),
+            vdw_inst(.StorePlace { place: p_i2, src: 6 }),
+            vdw_i64(7, init_sum.to_u64()),
+            vdw_inst(.StorePlace { place: vdw_place(1), src: 2 }),
+            vdw_inst(.StorePlace { place: vdw_place(2), src: 7 }),
+        ], .Jump { target: 1 }),
+        vdw_blk(1, [
+            vdw_inst(.LoadPlace { dst: 8, place: vdw_place(1) }),
+            vdw_u64(9, 3),
+            vdw_inst(.Binary { operand_ty: 2, dst: 10, op: .Lt, lhs: 8, rhs: 9 }),
+        ], .Branch { cond: 10, then_bb: 2, else_bb: 3, weights: .None }),
+        vdw_blk(2, [
+            vdw_inst(.LoadPlace { dst: 11, place: vdw_place(1) }),
+            vdw_inst(.LoadPlace { dst: 12, place: p_ii }),
+            vdw_inst(.LoadPlace { dst: 13, place: vdw_place(2) }),
+            vdw_inst(.Binary { operand_ty: 3, dst: 14, op: .IntAddChecked, lhs: 13, rhs: 12 }),
+            vdw_inst(.StorePlace { place: vdw_place(2), src: 14 }),
+            vdw_u64(15, 1),
+            vdw_inst(.Binary { operand_ty: 2, dst: 16, op: .IntAddChecked, lhs: 11, rhs: 15 }),
+            vdw_inst(.StorePlace { place: vdw_place(1), src: 16 }),
+        ], .Jump { target: 1 }),
+        vdw_blk(3, [vdw_unit(17)], .Return { value: 17, origin: .None }),
+    ])
+}
+
+/// Asserts `Mode.Infer` leaves `(bb, ii)` as `want` with `slot_elem_cand` populated, and that
+/// `Mode.Check` accepts the proof or rejects a derived `.IntAddNoWrap` claim at `(bb, ii)`.
+priv fn vdw_assert_elem_accum(m: compiler.BirModule, f_ck: compiler.BirFunction, bb: u64, ii: u64, want: compiler.BirBinOp) needs { std.test.Asserts } fails { BirFault, ProofInvalid } {
+    let cfg = vt_c25_cfg(m, f_ck)?
+    let inf = walk_bir_cfg(m.types, f_ck, cfg, .Infer)? ?? f_ck.clone()
+    let .Binary { op: got, .. } = inf.blocks[bb].insts[ii].op else { assert false; return }
+    assert match (got, want) {
+        (.IntAddNoWrap, .IntAddNoWrap) | (.IntAddChecked, .IntAddChecked) => true
+        _ => false
+    }
+    if want is .IntAddNoWrap {
+        assert vt_c25_check_err(m, inf) is .None
+    } else {
+        let f_nw = f_ck.clone()
+        let .Binary { operand_ty, dst, lhs, rhs, .. } = f_nw.blocks[bb].insts[ii].op else { assert false; return }
+        f_nw.blocks[bb].insts[ii] = vdw_inst(.Binary { operand_ty, dst, op: .IntAddNoWrap, lhs, rhs })
+        assert vdw_site(vt_c25_check_err(m, f_nw)) is .Some(ProofSite.AddNoWrap)
+    }
+}
+
+test "trip-bounded accumulator uses pool.slot_elem_span for bounded Vec and signed array reductions" {
+    let m = vt_c25_mod()
+    m.types.push(.Array { elem: 3, len: 3 })
+
+    // 1. Local `Vec<u64>` with elements in [0, 200], 4 trips: exact boundary proved, +1 rejected.
+    let v_lim = std.u64.MAX - 5u64 * 200u64
+    vdw_assert_elem_accum(m, vdw_elem_vec_sum_fn(v_lim, false), 2, 3, .IntAddNoWrap)?
+    vdw_assert_elem_accum(m, vdw_elem_vec_sum_fn(v_lim + 1, false), 2, 3, .IntAddChecked)?
+
+    // 2. In-loop write `v[i] = u64.MAX / 2 + 1` widens the element span (a stale `sum in [0, 800]`
+    // bound would falsely prove the add, while two actual updates overflow).
+    vdw_assert_elem_accum(m, vdw_elem_vec_sum_fn(0, true), 2, 5, .IntAddChecked)?
+
+    // 3. Local signed `[i64; 3]` with `[-50, 100, 0]`: exact lower boundary proved, -1 rejected.
+    let s_lo = std.i64.MIN + 4 * 50
+    vdw_assert_elem_accum(m, vdw_elem_i64_arr_sum_fn(-50, 100, 0, s_lo), 2, 3, .IntAddNoWrap)?
+    vdw_assert_elem_accum(m, vdw_elem_i64_arr_sum_fn(-50, 100, 0, s_lo - 1), 2, 3, .IntAddChecked)?
+
+    // 4. `[i64.MAX, 1, -1]` overflows on `i64.MAX + 1` -> must stay checked.
+    vdw_assert_elem_accum(m, vdw_elem_i64_arr_sum_fn(std.i64.MAX, 1, -1, 0), 2, 3, .IntAddChecked)?
+
+    // 5. Unknown-range parameter slice `[u64]` (type 11) is never a candidate -> stays checked.
+    let p_si = compiler.BirPlace { root: 0, projections: [.Index { index: 5, elem_ty: 2, bounds: .Checked }] }
+    let f_slice = vdw_fn(
+        [compiler.BirSlot { id: 0, name: "s", ty: 11, kind: .ParamValue }, vdw_slot(1, 2), vdw_slot(2, 2)],
+        [2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 0],
+        [
+            vdw_blk(0, [vdw_u64(0, 0), vdw_u64(1, 0), vdw_inst(.StorePlace { place: vdw_place(1), src: 0 }), vdw_inst(.StorePlace { place: vdw_place(2), src: 1 })], .Jump { target: 1 }),
+            vdw_blk(1, [vdw_inst(.LoadPlace { dst: 2, place: vdw_place(1) }), vdw_u64(3, 4), vdw_inst(.Binary { operand_ty: 2, dst: 4, op: .Lt, lhs: 2, rhs: 3 })], .Branch { cond: 4, then_bb: 2, else_bb: 3, weights: .None }),
+            vdw_blk(2, [
+                vdw_inst(.LoadPlace { dst: 5, place: vdw_place(1) }),
+                vdw_inst(.LoadPlace { dst: 6, place: p_si }),
+                vdw_inst(.LoadPlace { dst: 7, place: vdw_place(2) }),
+                vdw_inst(.Binary { operand_ty: 2, dst: 8, op: .IntAddChecked, lhs: 7, rhs: 6 }),
+                vdw_inst(.StorePlace { place: vdw_place(2), src: 8 }),
+                vdw_u64(9, 1),
+                vdw_inst(.Binary { operand_ty: 2, dst: 10, op: .IntAddChecked, lhs: 5, rhs: 9 }),
+                vdw_inst(.StorePlace { place: vdw_place(1), src: 10 }),
+            ], .Jump { target: 1 }),
+            vdw_blk(3, [vdw_unit(11)], .Return { value: 11, origin: .None }),
+        ],
+    )
+    vdw_assert_elem_accum(m, f_slice, 2, 3, .IntAddChecked)?
 }

@@ -29,6 +29,10 @@ priv fn with_abi_relr(bytes: Vec<u8>) -> Vec<u8> {
     out
 }
 
+priv fn target_from_stem(stem: str, name: str) -> Option<ReleaseTarget> {
+    parse_release_stem(stem, name).target
+}
+
 /// One gated ELF against `ceiling`.
 priv fn elf_report(bytes: [u8], ceiling: str) -> AssetReport {
     check_release_asset("bgrep", bytes, .None, .Some("linux-x86_64"), false, ceiling)

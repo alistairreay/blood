@@ -1530,8 +1530,9 @@ priv fn check_binary_leak(mut report: AssetReport, member: str, binary: [u8]) {
     }
 }
 
-/// The right-hand side of every trimmed `ver=` line (matching `check_skill_ver_lines` in
-/// `.github/release/lib.sh`) so `check_version_stamp` rejects malformed, `v`-prefixed, empty,
+/// The right-hand side of every `std.text.trim`-trimmed `ver=` line (aligned with
+/// `check_skill_ver_lines` in `.github/release/lib.sh`, which trims space, tab, and CR) so
+/// `check_version_stamp` rejects malformed, `v`-prefixed, empty,
 /// commented, embedded-CR, and build-metadata pins via `got != expected`.
 priv fn release_ver_pin(line: str) -> Option<str> {
     let trimmed: str = std.text.trim(line)

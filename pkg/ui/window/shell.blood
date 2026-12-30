@@ -202,6 +202,8 @@ pub fn Window.set_title(sh: ui.Window, title: str) -> bool needs { ui.WindowHost
 /// when `replace` is `true`) or an active sheet (unless `replace` is `true` and the sheet is
 /// host-owned), given invalid text, or unsupported (Linux/Windows).
 pub fn Window.show_alert(sh: ui.Window, alert: ui.Alert) -> Option<ui.AlertId> needs { ui.WindowHost } {
+    // Only macOS presents a sheet. The other hosts stub this 64-bit C interface.
+    if !(std.os.target() is .MacOs) { return .None }
     provide { AlertHost.Live } { show_alert_with(sh.core.host_handle(), alert) }
 }
 

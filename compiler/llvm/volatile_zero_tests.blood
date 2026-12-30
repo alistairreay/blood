@@ -132,13 +132,15 @@ test "every volatile memset emitter pairs llvm.memset with the nocapture memory 
     push_ir_volatile_memset_zero(mut dbg_ir, dbg_fe, .WriteOnly, "%p", 4, "%n")
     assert dbg_ir == "  call void @llvm.memset.p0.i64(ptr writeonly align 4 %p, i8 0, i64 %n, i1 true), !dbg !42\n${volatile_zero_barrier_line("%p")}, !dbg !42\n"
 
-    // SHA-256 scalar, Wasm v128, and AVX2 (4-block and 8-block) schedule clears.
+    // SHA-256 scalar, Wasm and ARMv7 v128, and AVX2 (4-block and 8-block) schedule clears.
     let sc = sha256_scalar_ir(PtrWidth.B64)
     assert_volatile_zero_paired(sc, "%w", 16, "256")
     assert std.text.count(sc, "i1 true)") == 1u64
-    let wv = sha256_wasm_v128_ir()
-    assert_volatile_zero_paired(wv, "%w", 16, "1024")
-    assert std.text.count(wv, "i1 true)") == 1u64
+    for sym in ["@__blood_sha256_wasm_v128", "@__blood_sha256_armv7_neon"] {
+        let wv = sha256_v128_ir(sym)
+        assert_volatile_zero_paired(wv, "%w", 16, "1024")
+        assert std.text.count(wv, "i1 true)") == 1u64
+    }
     let avx = sha256_avx2_ir()
     assert_volatile_zero_paired(avx, "%w", 16, "1024")
     assert_volatile_zero_paired(avx, "%w", 32, "2048")

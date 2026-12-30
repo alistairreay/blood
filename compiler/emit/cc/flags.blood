@@ -174,7 +174,7 @@ priv fn push_armv7_flags(profile: compiler.Armv7Profile, mut flags: Vec<str>) {
 }
 
 priv fn push_armv7_abi_flags(profile: compiler.Armv7Profile, mut flags: Vec<str>) {
-    flags.push(if profile.neon { "-mfpu=neon-vfpv3" } else { "-mfpu=vfpv3-d16" })
+    flags.push(profile.fpu_flag())
     flags.push("-mfloat-abi=hard")
 }
 

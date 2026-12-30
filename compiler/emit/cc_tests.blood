@@ -9436,6 +9436,7 @@ test "linux-armv7 keeps D16 and opt-in NEON distinct across clang, IR and object
         let cc = CcIdentity { version: "clang", target: triple.clone(), flags }
         assert emit_target_cpu_attrs(cc).features.contains("+d32,+neon")
         assert !cc_identity_digest(cc).eq(cc_identity_digest(base))
+        assert emit_thinlto_partition_hex(cc) != emit_thinlto_partition_hex(base)
     }
     assert !cc_cross_arch_cpu_override_ok(triple, "apple-m1")
 }

@@ -987,6 +987,11 @@ pub struct Armv7Profile {
     pub neon: bool = false
 }
 
+/// Clang FPU selection shared by object compilation and the direct ELF attributes input.
+pub fn Armv7Profile.fpu_flag(p: Armv7Profile) -> str {
+    if p.neon { "-mfpu=neon-vfpv3" } else { "-mfpu=vfpv3-d16" }
+}
+
 priv fn armv7_cpu_name(cpu: str) -> bool {
     match cpu {
         "cortex-a5" | "cortex-a7" | "cortex-a8" | "cortex-a9" | "cortex-a12" | "cortex-a15" | "cortex-a17" | "krait" => true

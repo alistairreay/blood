@@ -823,8 +823,9 @@ pub fn link_purge_thinlto_cache_on_overflow(cache_dir: str, stderr: str) needs {
 /// same clang emit a code-free EABI attributes object before the CRT, including
 /// on ThinLTO links where the application objects are still bitcode.
 priv fn armv7_attributes_object(plan: LinkPlan, cc: str, path: str) needs { std.os.Libc } fails { LinkFault } {
+    let profile = compiler.Armv7Profile { cpu: plan.lto_cpu.clone(), neon: plan.lto_features.split(",").contains("+neon") }
     let argv: Vec<str> = [
-        "--target=${plan.target.triple()}", "-mcpu=${plan.lto_cpu}", "-mfpu=neon-vfpv3",
+        "--target=${plan.target.triple()}", "-mcpu=${plan.lto_cpu}", profile.fpu_flag(),
         "-mfloat-abi=hard", "-Qunused-arguments", "-x", "c", "-c", "/dev/null", "-o", safe_arg_path(path),
     ]
     run_link_command(link_cc_command(cc, argv, false), plan.target, path)?
@@ -1043,7 +1044,7 @@ priv fn link_objects_staged(
             } else { Option.None }
             let (cmd, used_inline_objs) = match direct {
                 .Some((command, inlined)) => {
-                    if target.arch() is .Armv7 && linked.lto_features.split(",").contains("+neon") {
+                    if target.arch() is .Armv7 {
                         let attrs = "${scratch.tmp}.arm-attrs.o"
                         armv7_attributes_object(linked, cc_prog, attrs)?
                         let argv: Vec<str> = [safe_arg_path(attrs)]

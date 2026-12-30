@@ -218,6 +218,7 @@ test "the emitted unwind releases held hot leases before mutex unwind, only in e
             defer { std.os.remove_all(dir) ?? () }
             assert hot_unwind_cross_ok(cc, dir, "x86_64-unknown-linux-gnu")?
             assert hot_unwind_cross_ok(cc, dir, "aarch64-unknown-linux-gnu")?
+            assert hot_unwind_cross_ok(cc, dir, "armv7-unknown-linux-gnueabihf")?
             assert hot_unwind_cross_ok(cc, dir, "aarch64-apple-darwin")?
             assert hot_unwind_cross_ok(cc, dir, "x86_64-apple-darwin")?
             assert hot_unwind_cross_ok(cc, dir, "x86_64-pc-windows-msvc")?
@@ -418,7 +419,7 @@ priv fn hot_boundary_unit_for(name: str, target: str, rt_mode: RtMode) -> UnitIn
     w.module.functions[2].function.cold = true
     let u = fixture_unit_input(w, 2, StepCount.Off, false)?
     u.rt_mode = rt_mode
-    let pw = if target.starts_with("wasm32") { PtrWidth.B32 } else { PtrWidth.B64 }
+    let pw = target_ptr_width(target_from_triple(target) ?? fail BodyGap { reason: "unexpected hot boundary test target" })
     u.rt_decls = select_unit_rt_decls(runtime_decls_for(rt_mode, pw), needed_unit_rt_syms(u.function, StepCount.Off, u.unchecked_bounds, u.types, u.enums))?
     check_unit_input(u)?
 }
@@ -451,6 +452,8 @@ test "RtMode.Shared pins @__blood_hot_unwind on hot_slot_claim_and_link only and
     assert shared_x64.contains("declare void @__blood_hot_unwind(i64) cold noinline nounwind\n")
     assert shared_x64.contains("@__blood_require_hot_unwind = internal constant ptr @__blood_hot_unwind, align 8\n")
     assert shared_x64.contains("@llvm.used = appending global [1 x ptr] [ptr @__blood_require_hot_unwind], section \"llvm.metadata\"\n")
+    let shared_arm = emit_fn_unit(hot_boundary_unit_for(claim_name, "armv7-unknown-linux-gnueabihf", RtMode.Shared)?)?
+    assert shared_arm.contains("@__blood_require_hot_unwind = internal constant ptr @__blood_hot_unwind, align 4\n")
 
     let shared_wasi = emit_fn_unit(hot_boundary_unit_for(claim_name, "wasm32-wasip1", RtMode.Shared)?)?
     assert shared_wasi.contains("@__blood_require_hot_unwind = internal constant ptr @__blood_hot_unwind, align 4\n")

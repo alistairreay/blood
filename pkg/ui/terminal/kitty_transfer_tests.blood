@@ -308,11 +308,11 @@ priv extern service KttShmSys {
     @target(os = "linux", os = "macos")
     priv fn shm_unlink(name: std.ffi.CStr) -> i32 fails { std.os.Errno } = "shm_unlink"
     @target(os = "linux", os = "macos")
-    priv fn mmap(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: u64) -> u64 = "mmap"
+    priv fn mmap(hint: u64, bytes: std.ffi.CSize, prot: i32, flags: i32, fd: i32, off: std.ffi.COff) -> u64 = "mmap"
     @target(os = "linux", os = "macos")
     priv fn memcpy(dst: u64, src: [u8]) -> u64 = "memcpy"
     @target(os = "linux", os = "macos")
-    priv fn munmap(addr: u64, bytes: u64) -> i32 = "munmap"
+    priv fn munmap(addr: u64, bytes: std.ffi.CSize) -> i32 = "munmap"
 }
 
 priv const KTT_SHM_MODE: u32 = 384u32 // 0o600
@@ -363,12 +363,13 @@ priv fn ktt_create_shm(name: str, payload: str) -> bool needs { KttShmSys, std.o
             false
         } else {
             // Use `mmap` because macOS XNU rejects `write`/`pwrite` on `shm_open` descriptors.
-            let addr: u64 = KttShmSys.mmap(0u64, len, KTT_PROT_RW, KTT_MAP_SHARED, fd.borrow().raw_fd(), 0u64)
+            let size = std.ffi.CSize.from_u64(len)
+            let addr = KttShmSys.mmap(0u64, size, KTT_PROT_RW, KTT_MAP_SHARED, fd.borrow().raw_fd(), std.ffi.COff.from_i64(0))
             if addr == 0u64 || addr == std.u64.MAX {
                 false
             } else {
                 let _ = KttShmSys.memcpy(addr, pb)
-                KttShmSys.munmap(addr, len) == 0i32
+                KttShmSys.munmap(addr, size) == 0i32
             }
         }
         let _ = try std.os.close(move fd)

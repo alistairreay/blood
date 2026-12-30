@@ -39,16 +39,16 @@ priv fn vl_a32_case(count: u64, dyn_at: Option<u64>) -> (BirFunction, FnOwnershi
     vl_build_lit_fn(spec, [8u32, 1u32, 2u32, 7u32, 1u32, 7u32], move setup, true)
 }
 
-priv fn vl_emit_ir(m: BirModule, move f: BirFunction, move own: FnOwnership) -> (str, Vec<EmitRow>) fails { BodyGap } {
+priv fn vl_emit_ir(m: BirModule, move f: BirFunction, move own: FnOwnership, target: LlvmTarget = .X86_64Linux) -> (str, Vec<EmitRow>) fails { BodyGap } {
     let mm = m.clone()
     mm.functions.push(BirFunctionEntry { def: 0u32, function: f.clone() })
-    let memo = emit_memo(mm)
+    let memo = emit_memo_for(mm, target)
     memo.syms.fn_syms.insert(0u32, "@blood$$app.mk$$deadbeef")
     let abi = for_function(mm, mut memo.abi, f)
     let ops = body_ops(f)
     let e = Emit { memo, md: module_metadata(false), traps: trap_table(), glue: Vec.new(), flags: unit_flags(), bounds: BoundsPolicy.Checked }
     let run = FnEmit {
-        ctx: FnCtx { f: move f, target: .X86_64Linux, abi, ownership: move own, strings: static_strings() },
+        ctx: FnCtx { f: move f, target, abi, ownership: move own, strings: static_strings() },
         key: tsym(0x7900u64), steps: .Off, ops, scan: check_scan(),
     }
     let def = emit_function(mut e, mut run, mm)?
@@ -241,4 +241,15 @@ test "emit_function lowers 64-element constant A32 to one memcpy, dynamic to GEP
     )
     let (mbody, msites) = vl_emit_ir(m, move fm, move om)?
     assert vl_count_globals(msites) == 0u64 && std.text.count(mbody, "  %vlep_") == 64u64
+}
+
+test "ARMv7 constant Vec copies use a declared i32 byte count" {
+    let (f, own, _) = vl_a32_case(64u64, .None)
+    let (body, sites) = vl_emit_ir(vl_test_module(), move f, move own, .Armv7Linux)?
+    assert std.text.count(body, "call void @llvm.memcpy.p0.p0.i32(ptr nonnull align 32 ") == 1u64
+    assert body.contains(", i32 2048, i1 false)")
+    let declared = for r in sites {
+        if r.key == "@llvm.memcpy.p0.p0.i32" { break r.text.contains(DECL_MEMCPY32) }
+    } else { false }
+    assert declared
 }

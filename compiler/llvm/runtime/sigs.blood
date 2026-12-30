@@ -206,6 +206,7 @@ priv fn base_c_decl_line_nonlazy(sym: str) -> str {
 }
 
 pub const DECL_ASSUME: str = "declare void @llvm.assume(i1 noundef)"
+priv const DECL_MEMCPY32: str = "declare void @llvm.memcpy.p0.p0.i32(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i32, i1 immarg)"
 pub const DECL_MEMCPY: str = "declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)"
 pub const DECL_MEMMOVE: str = "declare void @llvm.memmove.p0.p0.i64(ptr nocapture writeonly, ptr nocapture readonly, i64, i1 immarg)"
 pub const DECL_MEMSET: str = "declare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg)"

@@ -302,6 +302,9 @@ priv fn vec_lit_prepare_kind(
         line.push("\n")
         trap_push_site(mut traps, global_row(sym, move line, true))
     }
+    if memo.abi.ptr is .B32 && !trap_has_site_key(mut traps, "@llvm.memcpy.p0.p0.i32") {
+        trap_push_site(mut traps, c_decl("llvm.memcpy.p0.p0.i32", DECL_MEMCPY32))
+    }
     VecLitKind.ConstCopy
 }
 
@@ -315,5 +318,12 @@ priv fn vec_lit_emit_memcpy(
         fail BodyGap { reason: "VecLit ConstCopy missing plain function symbol" }
     }
     let (dst_align, src_align) = vec_lit_aligns(elem_align)
-    push_memcpy(mut out, fe, data_ptr, dst_align, sym, src_align, plan.count * elem_size)
+    // The planner caps the blob at BAKE_MAX_BYTES, so its byte count fits i32.
+    let size = plan.count * elem_size
+    if memo.abi.ptr is .B32 {
+        out.push("  call void @llvm.memcpy.p0.p0.i32(ptr nonnull align $dst_align $data_ptr, ptr nonnull align $src_align $sym, i32 $size, i1 false)")
+        push_inst_end(mut out, fe)
+    } else {
+        push_memcpy(mut out, fe, data_ptr, dst_align, sym, src_align, size)
+    }
 }

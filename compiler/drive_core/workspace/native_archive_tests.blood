@@ -25,14 +25,20 @@ Package {
                 url: "https://anoma.ly/release/demo/demo-windows-x64.zip"
                 sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
             },
+            Archive {
+                target: "linux-armv7"
+                url: "https://anoma.ly/release/demo/demo-linux-armv7.tar.gz"
+                sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
         ]
     }
 }
 """)?
     let .Some(ffi) = ok.ffi else { assert false; return }
-    assert ffi.archives.len() == 2u64
+    assert ffi.archives.len() == 3u64
     assert ffi.archives[0].target == "linux-x64"
     assert ffi.archives[1].target == "windows-x64"
+    assert ffi.archives[2].target == native_archive_target_name(Target.parse("armv7-unknown-linux-gnueabihf")?)
 
     // Non-canonical triple rejected.
     assert (try {

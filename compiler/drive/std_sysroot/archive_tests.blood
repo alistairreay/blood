@@ -988,6 +988,7 @@ test "std-store seals native archives with a cross BLOOD_CC that forwards host p
         let identity = blood.emit.BinaryIdentity.from_hash(blood.Hash { a: 1, b: 2, c: 3, d: 4 }, "")?
         let env = CliEnv { branch: "main", fmt: .Compact, identity: identity.clone() }
         sat_drive_expect_ok(build_query_std_in(mut disk, src, sysroot, env)?)
+        assert blood.drive_core.env_text("BLOOD_CC") == cross
         let lib = query_std(mut disk, sysroot, identity.image)?
         assert lib.k2 && k2_std_archive_root(lib) is .Some
     }

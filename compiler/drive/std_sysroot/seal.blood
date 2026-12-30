@@ -652,6 +652,13 @@ priv fn k2_std_finish_dest(
 /// hashes the exact row payloads, writes bounded frames and a genesis, and publishes the
 /// manifest last. Any refusal leaves the destination missing or empty as it was.
 fn build_query_std_in(mut disk: blood.drive_core.Disk, src: str, dir: str, env: CliEnv) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { NotFound, blood.drive_core.IoFailed, blood.drive_core.Corrupt, blood.Unsupported, std.sys.IoError, std.os.Errno } {
+    // Backend selection also reads BLOOD_CC. A rejected cross driver must not
+    // switch the host archives or dev runtime from libLLVM to child Clang.
+    let prior_cc = blood.drive_core.env_text("BLOOD_CC")
+    let host = blood.drive_core.host_target()
+    let ignore_cross = prior_cc != "" && blood.drive_core.cc_program_for(host) != blood.drive_core.cc_host_program_for(host)
+    if ignore_cross { blood.drive_core.host_unsetenv("BLOOD_CC") }
+    defer { if ignore_cross { blood.drive_core.host_setenv("BLOOD_CC", prior_cc) } }
     if std_store_dest_refusal(mut disk, dir) is Option.Some(why) {
         return blood.diag.Rendered { text: "blood build --std-store: refusing to write or seal '$dir' ($why); DIR is the output store (`blood build --std-store <OUT-DIR>`, not `blood build --std-store <SRC-DIR>` with `--db <OUT-DIR>` — reads std/ from '.'). Pass a missing or empty directory\n", code: 2u8 }
     }

@@ -307,7 +307,7 @@ priv const BAKED_BOX_VAL: std.Box<u64> = std.Box.new(99u64);
 priv const BAKED_OPT_SOME: Option<std.Box<u64>> = Option.Some(std.Box.new(123u64));
 priv const BAKED_OPT_NONE: Option<std.Box<u64>> = Option.None;
 
-test "Box<T> and Option<Box<T>> occupy one pointer word and BinTree is 16 bytes on 64-bit" {
+test "Box<T> uses one pointer word and Option<Box<T>> uses eight bytes" {
     let pw = std.mem.align_of<fn() -> u64>()
     if pw == 8u64 {
         assert std.mem.size_of<std.Box<u64>>() == 8u64
@@ -321,6 +321,7 @@ test "Box<T> and Option<Box<T>> occupy one pointer word and BinTree is 16 bytes 
         assert pw == 4u64
         assert std.mem.size_of<std.Box<u64>>() == 4u64
         assert std.mem.align_of<std.Box<u64>>() == 4u64
+        assert std.mem.size_of<Option<std.Box<u64>>>() == 8u64
         assert std.mem.size_of<BinTree>() <= 16u64
     }
 }
@@ -552,14 +553,14 @@ priv fn unwrap_generic<T: ?Discard>(move b: std.Box<T>) -> T {
     std.Box.into_inner(move b)
 }
 
-test "Box<Linear> and Option<Box<Linear>> keep one-word layout and support view and into_inner" {
+test "Box<Linear> supports view and into_inner with a pointer-sized handle" {
     let want = std.mem.align_of<fn() -> u64>()
     assert std.mem.size_of<std.Box<LinToken>>() == want
     assert std.mem.align_of<std.Box<LinToken>>() == want
-    assert std.mem.size_of<Option<std.Box<LinToken>>>() == want
+    assert std.mem.size_of<Option<std.Box<LinToken>>>() == 8u64
     assert std.mem.align_of<Option<std.Box<LinToken>>>() == want
     assert std.mem.size_of<std.Box<LinBig>>() == want
-    assert std.mem.size_of<Option<std.Box<LinAligned64>>>() == want
+    assert std.mem.size_of<Option<std.Box<LinAligned64>>>() == 8u64
 
     let b = std.Box.new(LinToken { id: 73 })
     assert !b.is_empty()

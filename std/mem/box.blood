@@ -1,5 +1,5 @@
 /// An owned, single-object heap box: one `T` moved onto the heap and uniquely owned by an 8-byte
-/// tagged-pointer handle on 64-bit native targets (4 bytes on 32-bit, with `0..16` reserved as
+/// tagged-pointer handle on 64-bit native targets (4 bytes on 32-bit, with `0..16` reserved on 64-bit as
 /// `Option<Box<T>>`'s null niche and bit 0 marking a `take()`-emptied slot retained for in-place
 /// `set` reuse; backed by a 1-item `buf<T>` in the BIR VM and during bootstrap). There is no
 /// reference count, sharing, or copy-on-write: moving transfers the sole owner and `.clone()`

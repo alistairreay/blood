@@ -151,6 +151,7 @@ priv fn tui_stack_host_os_arch(env: Vec<str>) -> (str, str) needs { std.sys.Env,
     let arch: str = match std.os.host_arch() {
         .Some(.X86_64) => "x86_64",
         .Some(.Aarch64) => if os == "Darwin" { "arm64" } else { "aarch64" },
+        .Some(.Armv7) => "armv7",
         .None => (tui_stack_run_capture(["uname", "-m"], env) ?? "unknown").trim(),
     }
     (os, arch)

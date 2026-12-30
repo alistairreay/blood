@@ -225,6 +225,8 @@ priv layer AlertHost.Live: AlertHost needs { ui.WindowHost } {
         cancel: [u8],
         flags: u64,
     ) -> u64 {
+        // The sheet is macOS-only. Keep its 64-bit host ABI out of 32-bit Linux code.
+        if !(std.os.target() is .MacOs) { return 0u64 }
         ui.WindowHost.show_alert(host, title, message, confirm, cancel, flags)
     }
 }

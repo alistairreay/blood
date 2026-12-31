@@ -843,6 +843,36 @@ test "AAPCS32 distinguishes argument rounding, byval alignment and r0 results" {
     }
 }
 
+test "AAPCS32 returns a transparent 64-bit wrapper in r0 and r1, and a one-field C struct through memory" {
+    let m = empty_module()
+    let signed = cc_push_ty(mut m, .Scalar { scalar: .I64 })
+    let unsigned = cc_push_ty(mut m, .Scalar { scalar: .U64 })
+    let double = cc_push_ty(mut m, .Scalar { scalar: .F64 })
+    let word = cc_push_ty(mut m, .Scalar { scalar: .I32 })
+    let one = cc_push_ty(mut m, .Array { elem: signed, len: 1 })
+    let (bare, bare_ty) = cc_record(mut m, [signed], .Transparent, 0)
+    let (count, _) = cc_record(mut m, [unsigned], .Transparent, 0)
+    let (nested, _) = cc_record(mut m, [bare_ty], .Transparent, 0)
+    let (real, _) = cc_record(mut m, [double], .Transparent, 0)
+    let (lone, lone_ty) = cc_struct(mut m, [signed], 0)
+    let (over_lone, _) = cc_record(mut m, [lone_ty], .Transparent, 0)
+    let (holds_bare, _) = cc_struct(mut m, [bare_ty], 0)
+    let (listed, _) = cc_record(mut m, [one], .Transparent, 0)
+    let (raised, _) = cc_record(mut m, [signed], .Transparent, 16)
+    let (narrow, _) = cc_record(mut m, [word], .Transparent, 0)
+    let memo = abi_memo_at(m, .B32)
+    for def in [bare, count, nested] {
+        assert armhf_record(m, mut memo, def, .Result)? is .Direct { bytes: 8 }
+        assert armhf_record(m, mut memo, def, .Parameter)? is .Words { width: 8, count: 1 }
+    }
+    assert armhf_record(m, mut memo, real, .Result)? is .Homogeneous
+    assert armhf_record(m, mut memo, real, .Result, .Gpr)? is .Direct { bytes: 8 }
+    for def in [lone, over_lone, holds_bare, listed, raised] {
+        assert armhf_record(m, mut memo, def, .Result)? is .Indirect
+    }
+    assert armhf_record(m, mut memo, narrow, .Result)? is .Direct { bytes: 4 }
+}
+
 test "AAPCS32 flattens dense float and equal-size vector members and takes the largest homogeneous union arm" {
     let m = empty_module()
     let f = cc_push_ty(mut m, .Scalar { scalar: .F32 })

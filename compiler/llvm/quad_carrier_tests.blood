@@ -1,0 +1,126 @@
+/// 16-aligned memory on every target: LLVM lays a slot, typedef or `sret` type out by the target's
+/// own data layout, and Blood copies as many bytes as [[compiler.LayoutPlan]] counts. ARMv7's
+/// `v128:64:128` aligns a 16-byte vector to 8, so the two agree there only through `fp128`.
+namespace compiler
+
+/// Shapes whose layout rests on a 16-byte alignment, by the type id each one has in `m`.
+priv struct QcShapes {
+    priv m: BirModule
+    priv lanes: u32
+    priv pairs: u32
+    priv rows: Vec<(str, u32)>
+}
+
+priv fn qc_shapes() -> QcShapes {
+    let m = empty_module()
+    let byte = cc_push_ty(mut m, .Scalar { scalar: .U8 })
+    let word = cc_push_ty(mut m, .Scalar { scalar: .U32 })
+    let wide = cc_push_ty(mut m, .Scalar { scalar: .U64 })
+    let lanes = cc_push_ty(mut m, .Simd { lane: .I16, width: 16 })
+    let quad = cc_push_ty(mut m, .Simd { lane: .I32, width: 4 })
+    let words = cc_push_ty(mut m, .Array { elem: word, len: 6 })
+    let blocks = cc_push_ty(mut m, .Array { elem: lanes, len: 6 })
+    let pairs = cc_push_ty(mut m, .Tuple { items: [words, blocks, wide] })
+    let (_, raised) = cc_struct(mut m, [word, word, word], 16)
+    let (_, outer) = cc_struct(mut m, [byte, raised, byte], 0)
+    let (_, reordered) = cc_record(mut m, [byte, quad, wide, byte], .Default, 0)
+    let (_, one_of) = cc_union(mut m, [byte, quad], 0)
+    let payload: Vec<BirField> = [
+        BirField { name: "head", ty: word, align: 0 },
+        BirField { name: "v", ty: quad, align: 0 },
+        BirField { name: "tail", ty: word, align: 0 },
+    ]
+    let (_, cell) = cc_enum(mut m, .Default, [cc_variant("Empty", []), cc_variant("Lanes", payload)], 0)
+    let (_, tagged) = cc_enum(mut m, .Default, [cc_variant("Empty", []), cc_variant("Word", [BirField { name: "x", ty: wide, align: 0 }])], 16)
+    let spread = cc_push_ty(mut m, .Array { elem: cell, len: 3 })
+    let nested = cc_push_ty(mut m, .Tuple { items: [byte, spread, one_of, byte] })
+    let rows: Vec<(str, u32)> = [
+        ("lanes", lanes), ("pairs", pairs), ("raised", raised), ("outer", outer), ("reordered", reordered),
+        ("one_of", one_of), ("cell", cell), ("tagged", tagged), ("nested", nested),
+    ]
+    QcShapes { m, lanes, pairs, rows }
+}
+
+priv fn qc_typedefs(m: BirModule, target: LlvmTarget) -> str {
+    let memo = emit_memo_for(m, target)
+    let out = ""
+    emit_struct_typedefs(mut out, m, mut memo)
+    emit_enum_typedefs(mut out, m, mut memo)
+    out
+}
+
+test "only ARMv7 spells 16-aligned memory fp128, and only its data layout aligns v128 to 8" {
+    for t in [
+        LlvmTarget.Aarch64MacOs, .X86_64Linux, .X86_64MacOs, .Armv7Linux, .Aarch64Linux, .Aarch64Android,
+        .X86_64Windows, .Aarch64Windows, .Wasm32Unknown, .Wasm32Wasi,
+    ] {
+        assert (target_quad_carrier(t) is .Fp128) == shard_layout(t).contains("v128:64")
+        assert (target_quad_carrier(t) is .Fp128) == (t is .Armv7Linux)
+    }
+}
+
+test "the ARMv7 spelling changes 16-aligned vectors and aligners alone, and leaves every other target's bytes" {
+    let s = qc_shapes()
+    let arm = emit_memo_for(s.m, .Armv7Linux)
+    assert mem_ty(s.m, mut arm, s.lanes) == "[2 x fp128]"
+    assert mem_ty(s.m, mut arm, s.pairs) == "{ [6 x i32], [6 x [2 x fp128]], i64 }"
+    for t in [LlvmTarget.Wasm32Unknown, .X86_64Linux] {
+        let memo = emit_memo_for(s.m, t)
+        assert mem_ty(s.m, mut memo, s.lanes) == "[2 x <8 x i16>]"
+        assert mem_ty(s.m, mut memo, s.pairs) == "{ [6 x i32], [6 x [2 x <8 x i16>]], i64 }"
+        assert !qc_typedefs(s.m, t).contains("fp128")
+    }
+    let text = qc_typedefs(s.m, .Armv7Linux)
+    assert !text.contains("<16 x i8>") && !text.contains("<4 x i32>")
+    assert text.contains("[1 x fp128]") && text.contains("[0 x fp128]")
+    for (lane, width, want) in [(BirScalar.F32, 3u32, "[3 x float]"), (.I32, 2, "[1 x <2 x i32>]"), (.U8, 8, "[1 x <8 x i8>]")] {
+        let out = ""
+        push_simd_mem_ty(mut out, lane, width, .Fp128)
+        assert out == want
+    }
+}
+
+/// The value LLVM folded the `i64` constant `row` to in optimised IR.
+priv fn qc_folded(ir: str, row: str) -> str {
+    for line in std.text.lines(ir) {
+        if !line.starts_with("@$row = ") { continue }
+        let value = line.split("constant i64 ").get_cloned(1) ?? break
+        return value.split(",").get_cloned(0) ?? break
+    }
+    "missing @$row"
+}
+
+test "clang sizes and places every 16-aligned shape as Blood's layout does on ARMv7, wasm32 and x86-64" {
+    let s = qc_shapes()
+    let tuple = match s.m.types[s.pairs.to_u64()] { .Tuple { items } => items.clone(), _ => [] }
+    provide { std.os.Libc } {
+        let cc = ir_judge_cc()
+        assert cc != ""
+        let dir = std.os.temp_dir("/tmp", "blood-quad")?
+        defer { std.os.remove_all(dir) ?? () }
+        for (target, triple) in [
+            (LlvmTarget.Armv7Linux, "armv7-unknown-linux-gnueabihf"), (.Wasm32Unknown, "wasm32-unknown-unknown"),
+            (.X86_64Linux, "x86_64-unknown-linux-gnu"),
+        ] {
+            let memo = emit_memo_for(s.m, target)
+            let ir = "target datalayout = \"${shard_layout(target)}\"\ntarget triple = \"$triple\"\n${qc_typedefs(s.m, target)}"
+            for (name, ty) in s.rows {
+                let text = mem_ty(s.m, mut memo, ty)
+                ir.push("@size_$name = constant i64 ptrtoint (ptr getelementptr ($text, ptr null, i32 1) to i64)\n")
+                ir.push("@align_$name = constant i64 ptrtoint (ptr getelementptr ({ i8, $text }, ptr null, i32 0, i32 1) to i64)\n")
+            }
+            let pairs = mem_ty(s.m, mut memo, s.pairs)
+            for i in 0..tuple.len() {
+                ir.push("@field_$i = constant i64 ptrtoint (ptr getelementptr ($pairs, ptr null, i32 0, i32 $i) to i64)\n")
+            }
+            let opt = ed_opt_ir(cc, dir, "quad", ir)?
+            for (name, ty) in s.rows {
+                let want = type_size_align(s.m, mut memo.abi, ty)
+                let got = "$triple $name ${qc_folded(opt, "size_$name")}/${qc_folded(opt, "align_$name")}"
+                assert got == "$triple $name ${want.size}/${want.align}"
+            }
+            let plan = tuple_plan(s.m, mut memo.abi, s.pairs) ?? fail std.Malformed { at: s.pairs.to_u64() }
+            assert [qc_folded(opt, "field_$i") for i in 0..tuple.len()] == ["$at" for at in plan.offsets]
+        }
+    }
+}

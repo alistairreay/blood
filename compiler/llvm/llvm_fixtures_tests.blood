@@ -415,7 +415,9 @@ pub fn emit_memo(m: BirModule) -> EmitMemo {
 }
 
 priv fn emit_memo_for(m: BirModule, target: LlvmTarget) -> EmitMemo {
-    emit_memo_at(m, target_ptr_width(target))
+    let memo = emit_memo_at(m, target_ptr_width(target))
+    memo.abi = abi_memo_for(m, target)
+    memo
 }
 
 priv fn trampoline(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, mut traps: TrapSiteTable, target: LlvmTarget, flags: HeadFlags, key: u32, cb: CCallback) fails { BodyGap } {

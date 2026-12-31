@@ -649,7 +649,7 @@ test "host f16x{2,4,8} FMA links and preserves single rounding across installed 
                 let al = w * 2
                 let sym = fn_symbol(tsym(sid))
                 let sty: str = ""
-                push_simd_mem_ty(mut sty, .F16, w)
+                push_simd_mem_ty(mut sty, .F16, w, .Vector)
                 let rest = "ptr readonly align $al %a, ptr readonly align $al %b, ptr readonly align $al %c"
                 ir.push("\ndefine void @run_fma_${w}(ptr noalias nonnull align $al %out, ${rest}) nounwind {\nentry:\n")
                 let sret_out = render_sret_arg(sty, al.to_u64(), .Blood, "%out")

@@ -132,6 +132,21 @@ pub fn memo_answer(cell: MemoCell) -> Option<bool> {
 pub fn memo_record(mut cells: buf<MemoCell>, slot: u64, yes: bool) { cells.set(slot, memo_cell(yes)) }
 @inline pub fn memo_get(b: LazyBuf<MemoCell>, slot: u64) -> Option<bool> { memo_answer(LazyBuf.get_or(b, slot, MemoCell.Unseen)) }
 
+/// The LLVM type that memory is spelled with where Blood wants 16 bytes at alignment 16.
+@derive(Copy)
+pub enum QuadCarrier {
+    /// A 16-byte vector (`<16 x i8>`, `<4 x i32>`).
+    Vector,
+    /// `fp128`, for a data layout that aligns a 16-byte vector to 8 (AAPCS32's `v128:64:128`).
+    /// A vector member there would sit below its Blood offset and make its record too small.
+    Fp128,
+}
+
+/// The [[QuadCarrier]] that `target`'s data layout ([[compiler.shard_layout]]) aligns to 16.
+pub fn target_quad_carrier(target: LlvmTarget) -> QuadCarrier {
+    if target_profile(target).arch is .Armv7 { .Fp128 } else { .Vector }
+}
+
 /// One layout pass's answers: a layout by `TypeId` and an enum layout by def index, each in the
 /// phase its walk left it in ([[compiler.Memo]]). Callers must create one `AbiMemo` per
 /// `BirModule` via [[compiler.abi_memo_at]] and keep `structs`, `enums`, and existing `types`
@@ -141,6 +156,8 @@ pub fn memo_record(mut cells: buf<MemoCell>, slot: u64, yes: bool) { cells.set(s
 pub struct AbiMemo {
     /// The pointer width this memo's sizes and alignments are counted at; `abi_memo` is 64-bit.
     ptr: PtrWidth = PtrWidth.B64
+    /// How this memo's target spells 16-aligned memory. Sizes and offsets never depend on it.
+    quad: QuadCarrier = .Vector
     functions: FnIndex
     types: buf<Memo<TypeLayout>>
     /// Per-enum-def layout cache indexed by def, sized to `enum_slots` on the first `enum_layout`.
@@ -259,7 +276,9 @@ pub fn abi_memo(module: BirModule) -> AbiMemo {
 }
 
 pub fn abi_memo_for(module: BirModule, target: LlvmTarget) -> AbiMemo {
-    abi_memo_at(module, target_ptr_width(target))
+    let memo = abi_memo_at(module, target_ptr_width(target))
+    memo.quad = target_quad_carrier(target)
+    memo
 }
 
 priv const SMALL_DEF_ROWS: u64 = 16
@@ -748,8 +767,8 @@ pub struct LayoutPlan {
     pub holes: u64
     pub first_hole: u64
     pub hole_before: u64
-    /// Whether the typedef ends in a zero-length `<A x i8>` aligner: `@align` raised the whole
-    /// above every field's own alignment, which LLVM's layout of the members would not know.
+    /// Whether the typedef ends in a zero-length aligner ([[compiler.carrier]]): `@align` raised the
+    /// whole above every field's own alignment, which LLVM's layout of the members would not know.
     pub aligner: bool
     /// Memory-position `pos` -> source field index `src`; empty when the order is the identity
     /// `[0, 1, ..., n-1]`. `offsets` stays indexed by source field index while `pads` is indexed by

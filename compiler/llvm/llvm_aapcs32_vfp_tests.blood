@@ -228,6 +228,21 @@ test "ARMv7 exports and callback entries receive argument words and return via r
     }
 }
 
+test "ARMv7 returns a transparent 64-bit wrapper as C's long long from calls, callbacks and exports" {
+    let m = ca_module()
+    let t = LlvmTarget.Armv7Linux
+    let (def, ty) = cc_record(mut m, [3], .Transparent, 0)
+    let memo = emit_memo_for(m, t)
+    let sig = armhf_signature(def)
+    assert extern_declaration(m, mut memo, t, sig)?.starts_with("declare i64 @roundtrip([1 x i64])")
+    let (_, body) = hfa_align_emit_call(m, t, sig, [ty], ty, [0])?
+    assert body.contains("call i64 ([1 x i64]) @roundtrip(") && !body.contains("sret(")
+    let (callback, wrapper) = armhf_entries(mut m, ty, .Move, .StructVal { def }, .StructVal { def })?
+    for ir in [callback, wrapper] {
+        assert ir.contains("[1 x i64] %p0") && ir.contains("ret i64 %rs") && !ir.contains("sret(")
+    }
+}
+
 test "ARMv7 narrow integers use signed or unsigned extensions on both sides of C calls" {
     let t = LlvmTarget.Armv7Linux
     let m = empty_module()
@@ -282,6 +297,7 @@ struct B5 { unsigned char x[5]; };
 struct B64 { unsigned char x[64]; };
 struct B65 { unsigned char x[65]; };
 struct Wide { long long x; };
+typedef long long Word;
 struct Pair { float x, y; };
 struct B1 take1(struct B1 x) { return x; }
 struct B2 take2(struct B2 x) { return x; }
@@ -290,6 +306,8 @@ struct B5 take5(struct B5 x) { return x; }
 void take64(struct B64 x) {}
 void take65(struct B65 x) {}
 void wide(int i, struct Wide x) {}
+struct Wide lone(struct Wide x) { return x; }
+Word bare(Word x) { return x; }
 struct Pair fixed(struct Pair x) { return x; }
 struct Pair vary(struct Pair x, int marker, ...) { return x; }
 _Bool flag(_Bool x) { return x; }
@@ -305,6 +323,7 @@ signed char narrow(signed char x) { return x; }
     assert ir.contains("void @take64([16 x i32]")
     assert ir.contains("void @take65(ptr") && ir.contains("byval(%struct.B65) align 4")
     assert ir.contains("void @wide(i32") && ir.contains("[1 x i64]")
+    assert ir.contains("void @lone(ptr") && ir.contains("sret(%struct.Wide)") && ir.contains("i64 @bare(i64")
     assert ir.contains("%struct.Pair @fixed(%struct.Pair")
     assert ir.contains("void @vary(ptr") && ir.contains("sret(%struct.Pair)") && ir.contains(", ...)")
     assert ir.contains("zeroext i1 @flag(i1") && ir.contains("signext i8 @narrow(i8")

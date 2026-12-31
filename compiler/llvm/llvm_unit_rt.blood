@@ -77,15 +77,15 @@ pub fn emit_memo_at(m: BirModule, ptr: PtrWidth) -> EmitMemo {
 }
 
 pub fn unit_emit_memo(m: BirModule, move syms: EmitSyms) -> EmitMemo {
-    unit_emit_memo_at(m, PtrWidth.B64, move syms)
+    unit_emit_memo_with(m, abi_memo(m), move syms)
 }
 
-pub fn unit_emit_memo_at(m: BirModule, ptr: PtrWidth, move syms: EmitSyms) -> EmitMemo {
-    EmitMemo { abi: abi_memo_at(m, ptr), mode: LlvmEmitMode.Unit, syms: move syms, ty_names: std.buf.filled(m.types.len(), "") }
+priv fn unit_emit_memo_with(m: BirModule, move abi: AbiMemo, move syms: EmitSyms) -> EmitMemo {
+    EmitMemo { abi, mode: LlvmEmitMode.Unit, syms: move syms, ty_names: std.buf.filled(m.types.len(), "") }
 }
 
 pub fn unit_emit_memo_for(m: BirModule, target: LlvmTarget, move syms: EmitSyms) -> EmitMemo {
-    unit_emit_memo_at(m, target_ptr_width(target), move syms)
+    unit_emit_memo_with(m, abi_memo_for(m, target), move syms)
 }
 
 pub struct EmitSyms {

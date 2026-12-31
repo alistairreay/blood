@@ -1,0 +1,173 @@
+/// Optimised ARMv7 programs run under `qemu-arm`: 16-aligned aggregates crossing calls through
+/// memory, and 64-bit C results behind `@repr(transparent)`. The linker and libc come from Debian's
+/// `gcc-arm-linux-gnueabihf`, so a host without it or `qemu-user` skips.
+namespace blood.drive
+
+priv const AR_SYSROOT: str = "/usr/arm-linux-gnueabihf"
+
+/// Each helper returns or holds vectors or `@align(16)` records behind smaller fields; `main` folds
+/// the fields on both sides of them, so a wrong offset, size or stack alignment changes a line.
+priv const AR_PROGRAM: str = """
+namespace armrun
+
+// The shape of `edge_pairs_2x` in `pkg/image`.
+@inline(never)
+priv fn pairs(seed: i16) -> ([u32; 6], [simd<i16, 16>; 6], u64) {
+    let ids = [0u32; 6]
+    let ws = [std.simd.i16x16.splat(0); 6]
+    let n: u64 = 0
+    for i in 0..5u64 {
+        ids[i] = i.to_u32() * 3 + 1
+        ws[i] = std.simd.i16x16.splat(seed + i.to_i16())
+        n += 1
+    }
+    (ids, ws, n)
+}
+
+@inline(never)
+priv fn blocks(seed: u8) -> (simd<u8, 16>, simd<u8, 16>, u32) {
+    (std.simd.u8x16.splat(seed), std.simd.u8x16.splat(seed + 1), 31)
+}
+
+@align(16)
+@derive(Copy)
+struct Raised { a: u32, b: u32, c: u32 }
+
+@inline(never)
+priv fn raised(seed: u32) -> (u32, [Raised; 3], u32) {
+    let r = Raised { a: seed, b: seed + 1, c: seed + 2 }
+    (seed * 2, [r, Raised { a: 7, ..r }, Raised { c: 9, ..r }], seed * 5)
+}
+
+@derive(Copy)
+enum Cell { Empty, Lanes { head: u32, v: simd<i32, 4>, tail: u32 }, Word { x: u64 } }
+
+@inline(never)
+priv fn cells(seed: i32) -> (u8, [Cell; 3], u8) {
+    (3, [.Lanes { head: 11, v: std.simd.i32x4.splat(seed), tail: 13 }, .Word { x: 17 }, .Lanes { head: 19, v: std.simd.i32x4.splat(seed + 1), tail: 23 }], 5)
+}
+
+@inline(never)
+priv fn sum_cell(c: Cell) -> i64 {
+    match c {
+        .Empty => 1
+        .Lanes { head, v, tail } => head.to_i64() + v.lane(3).to_i64() * 100 + tail.to_i64()
+        .Word { x } => x.to_i64()
+    }
+}
+
+@inline(never)
+priv fn maybe(seed: i32) -> (u32, Option<simd<i32, 4>>, u32) {
+    (seed.to_u32(), if seed > 0 { .Some(std.simd.i32x4.splat(seed)) } else { .None }, 29)
+}
+
+@derive(Copy)
+@repr(transparent)
+struct Wide { bits: i64 }
+
+@derive(Copy)
+@repr(transparent)
+struct Wider { wide: Wide }
+
+pub shareable extern service C {
+    priv fn magnitude(x: Wide) -> Wide = "llabs"
+    priv fn nested(x: Wide) -> Wider = "llabs"
+    priv fn exact(x: std.ffi.CI64) -> std.ffi.CI64 = "llabs"
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, C } {
+        // No arguments: zero, but only at run time.
+        let seed = std.os.args().len()
+        let sum: i64 = 0
+        let counts: u64 = 0
+        for y in 0..4u64 {
+            let (ids, ws, n) = pairs((seed + y).to_i16() * 8 + 40)
+            let (more, wider, m) = pairs((seed + y).to_i16() * 8 + 44)
+            for i in 0..n { sum += ids[i].to_i64() * 1000 + ws[i].lane(0).to_i64() + ws[i].lane(15).to_i64() }
+            for i in 0..m { sum += more[i].to_i64() * 1000 + wider[i].lane(0).to_i64() + wider[i].lane(15).to_i64() }
+            counts = counts * 100 + n * 10 + m
+        }
+        std.sys.Stdio.write_out("pairs $$counts $$sum\\n")?
+        let (p, q, end) = blocks(seed.to_u8() + 60)
+        std.sys.Stdio.write_out("blocks $${p.lane(15)} $${q.lane(0)} $$end\\n")?
+        let (lo, rs, hi) = raised(seed.to_u32() + 10)
+        let rsum: u32 = 0
+        for r in rs { rsum += r.a * 100 + r.b * 10 + r.c }
+        std.sys.Stdio.write_out("raised $$lo $$rsum $$hi\\n")?
+        let (first, cs, last) = cells(seed.to_i32() + 6)
+        std.sys.Stdio.write_out("cells $$first $${sum_cell(cs[0])} $${sum_cell(cs[1])} $${sum_cell(cs[2])} $$last\\n")?
+        let (word, some, after) = maybe(seed.to_i32() + 2)
+        std.sys.Stdio.write_out("maybe $$word $${match some { .Some(v) => v.lane(2), .None => -1 }} $$after\\n")?
+        let wide = Wide { bits: -5_000_000_000 - seed.to_i64() }
+        std.sys.Stdio.write_out("wide $${C.magnitude(wide).bits} $${C.nested(wide).wide.bits} $${C.exact(std.ffi.CI64.from_i64(wide.bits)).to_i64()}\\n")?
+    }
+    0
+}
+"""
+
+priv const AR_EXPECTED: str = """
+pairs 55555555 284480
+blocks 60 61 31
+raised 20 3063 50
+cells 3 624 17 742 5
+maybe 2 2 29
+wide 5000000000 5000000000 5000000000
+"""
+
+/// Runs `argv` and keeps its stdout, which [[std.sys.argv_command]] alone drops.
+priv fn ar_run(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    std.sys.Process.run_status(cmd)?
+}
+
+/// The directory of the cross GCC's own runtime objects, or `None` without the tools this file runs.
+priv fn ar_gcc_dir() -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if !(std.os.target() is .Linux) { return .None }
+    try {
+        if !std.sys.Fs.exists("$AR_SYSROOT/lib/libc.so.6")? { return .None }
+        let qemu = ar_run(["qemu-arm", "--version"])?
+        let gcc = ar_run(["arm-linux-gnueabihf-gcc", "-print-libgcc-file-name"])?
+        if blood.drive_core.exit_code(qemu.status) != 0 || blood.drive_core.exit_code(gcc.status) != 0 { return .None }
+        .Some(blood.drive_core.path_parent_dir(gcc.stdout.trim()))
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+@timeout(secs: 300)
+test "ARMv7 programs keep vectors, @align(16) records and 64-bit C results at every optimisation level" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let .Some(gcc) = ar_gcc_dir() else {
+            std.r#test.skip("needs qemu-arm and gcc-arm-linux-gnueabihf")
+            return
+        }
+        let raw_dir = std.os.temp_dir(sse_tmp(), "blood-armv7-run")?
+        defer { std.os.remove_all(raw_dir) ?? () }
+        let dir = std.sys.Fs.resolve(raw_dir)?
+        let clang = blood.drive_core.cc_program()
+        std.sys.Fs.make_dir_all("$dir/cache")?
+        let saved_cc = bp_save_env(["BLOOD_CC"])
+        defer { bp_restore_env(saved_cc) }
+        let saved_env = isolate_incremental_env("$dir/cache")
+        defer { bp_restore_env(saved_env) }
+        let cross = "$dir/bin/armv7-clang"
+        bp_write_exec(cross, std.bytes.of_str("#!/bin/sh\nexec '$clang' --target=armv7-unknown-linux-gnueabihf -mthumb -static-libgcc -B'$gcc' -B$AR_SYSROOT/lib -L'$gcc' -L$AR_SYSROOT/lib \"$$@\"\n"))?
+        blood.drive_core.host_setenv("BLOOD_CC", cross)
+        let ws = "$dir/ws"
+        let (std_lib, std_id, std_mounted) = drive_stage_std(ws)?
+        tgt_write("$ws/workspace.blood", if std_mounted { "Workspace { members: [\".\"] }\n" } else { "Workspace { members: [\".\", \"std\"] }\n" })?
+        tgt_write("$ws/package.blood", "Package { name: \"armrun\", src: \"src\", ffi: Ffi { symbols: [\"llabs\"] } }\n")?
+        tgt_write("$ws/src/main.blood", AR_PROGRAM)?
+        for (level, opt) in [("0", blood.drive_core.OptLevel.O0), ("1", .O1), ("2", .O2), ("3", .O3)] {
+            let out = "$dir/armrun-$level"
+            let inv = tgt_inv("$dir/db", .Build { entry: "armrun.main", out: out.clone(), target: "linux-armv7", opt: .Some(opt) })
+            inv.cpu = .Some("cortex-a9")
+            let report = tgt_run_with_std(inv, ws, mut std_lib, std_id)?
+            if report.code != 0 { std.os.eprint(report.text)? }
+            assert report.code == 0
+            let ran = ar_run(["qemu-arm", "-cpu", "cortex-a9", "-L", AR_SYSROOT, out])?
+            let said = "-O$level: exit ${blood.drive_core.exit_code(ran.status)}\n${ran.stdout}${ran.stderr}"
+            assert said == "-O$level: exit 0\n$AR_EXPECTED\n"
+        }
+    }
+}

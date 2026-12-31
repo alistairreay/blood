@@ -4945,7 +4945,7 @@ priv struct BitcastCase {
 
 priv fn bitcast_mem_ty(sc: BirScalar, w: u32) -> str {
     let out = ""
-    push_simd_mem_ty(mut out, sc, w)
+    push_simd_mem_ty(mut out, sc, w, .Vector)
     out
 }
 

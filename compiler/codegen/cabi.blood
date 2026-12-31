@@ -39,13 +39,25 @@ pub fn aapcs32_classify(m: BirModule, mut memo: AbiMemo, def: u32, l: TypeLayout
     }
     if role is .Result {
         // Little-endian Clang uses the smallest viable integer in r0.
-        if l.size > 4 { return .Indirect }
+        if l.size > 4 { return if aapcs32_bare_double_word(m, memo, def) { .Direct { bytes: 8 } } else { .Indirect } }
         return .Direct { bytes: if l.size == 3 { 4 } else { l.size } }
     }
     // A double-word element forces even core-register and stack alignment.
     let width: u64 = if aapcs_unadjusted_align(m, mut memo, def) > 4 { 8 } else { 4 }
     if l.size > 64 { return .ByVal { align: width } }
     .Words { width, count: (l.size + width - 1) / width }
+}
+
+/// Whether C sees record `def` as a bare 64-bit scalar: a `@repr(transparent)` chain over an `i64`,
+/// `u64` or `f64`, which its header spells as a `typedef`. Base AAPCS returns that in r0 and r1, and
+/// a real one-field struct of the same size through memory.
+priv fn aapcs32_bare_double_word(m: BirModule, memo: AbiMemo, def: u32) -> bool {
+    let inner = bir_unwrap_transparent_record(m, memo, def) ?? return false
+    let row = memo_struct_row(memo, inner) ?? return false
+    let s = m.structs[row.to_u64()]
+    let field = bir_transparent_single_field(m, s) ?? return false
+    if s.align != 0 || s.fields[0].align != 0 { return false }
+    m.types[field.to_u64()] is .Scalar { scalar } && bit_width(scalar) == 64
 }
 
 /// One typed leaf recorded while classifying a SysV64 eightbyte, with no backend IR spelling.

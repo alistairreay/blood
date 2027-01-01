@@ -768,7 +768,7 @@ test "Ffi.links decodes all selectors, matches targets, and enforces strict flag
     }
     all_targets.push(LINUX_X64_MUSL)
     all_targets.push(LINUX_ARM64_MUSL)
-    assert all_targets.len() == 20
+    assert all_targets.len() == 21
     let apple_os_kinds = Set.new<compiler.TargetOsKind>()
     for t in all_targets {
         let name = native_archive_target_name(t)
@@ -790,6 +790,7 @@ test "Ffi.links decodes all selectors, matches targets, and enforces strict flag
 
     assert LinkTarget.Os(.Linux).matches(LINUX_X64)
     assert LinkTarget.Os(.Linux).matches(LINUX_ARM64)
+    assert LinkTarget.Os(.Linux).matches(LINUX_ARMV7)
     assert LinkTarget.Os(.Linux).matches(LINUX_X64_MUSL)
     assert LinkTarget.Os(.Linux).matches(LINUX_ARM64_MUSL)
     assert !LinkTarget.Os(.Linux).matches(ANDROID_ARM64)
@@ -822,8 +823,9 @@ test "Ffi.links decodes all selectors, matches targets, and enforces strict flag
         assert refused
     }
 
-    let non_canon: [(str, str); 7] = [
+    let non_canon: [(str, str); 8] = [
         ("x86_64-alpine-linux-musl", "x86_64-unknown-linux-musl"),
+        ("armv7-unknown-linux-gnueabihf", "linux-armv7"),
         ("aarch64-alpine-linux-musl", "aarch64-unknown-linux-musl"),
         ("aarch64-apple-darwin", "macos-arm64"),
         ("wasm32", "wasm32-unknown"),

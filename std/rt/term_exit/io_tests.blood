@@ -7,9 +7,9 @@ priv extern service IoTestPtySys {
     fn posix_openpt(flags: i32) -> i32 = "posix_openpt";
     fn grantpt(fd: i32) -> i32 = "grantpt";
     fn unlockpt(fd: i32) -> i32 = "unlockpt";
-    fn ptsname_r(fd: i32, buf: Option<TePtr>, buflen: u64) -> i32 = "ptsname_r";
+    fn ptsname_r(fd: i32, buf: Option<TePtr>, buflen: std.ffi.CSize) -> i32 = "ptsname_r";
     fn open_ptr(path: Option<TePtr>, flags: i32, ...mode: u32) -> i32 = "open";
-    fn ioctl_int(fd: i32, request: u64, ...arg: i32) -> i32 = "ioctl";
+    fn ioctl_int(fd: i32, request: std.ffi.CULong, ...arg: i32) -> i32 = "ioctl";
     fn fork() -> i32 = "fork";
     fn setsid() -> i32 = "setsid";
     fn setpgid(pid: i32, pgid: i32) -> i32 = "setpgid";
@@ -112,7 +112,7 @@ priv fn run_bg_sigttou_session(
     }
     let _ = IoTestPtySys.alarm(8)
     if IoTestPtySys.setsid() < 0 { return 12 }
-    if IoTestPtySys.ioctl_int(slave, tiocsctty, 0) < 0 { return 13 }
+    if IoTestPtySys.ioctl_int(slave, std.ffi.CULong.from_u64(tiocsctty), 0) < 0 { return 13 }
     let bg = IoTestPtySys.fork()
     if bg < 0 { return 14 }
     if bg == 0 {
@@ -249,7 +249,7 @@ test "term_exit: te_cooked stops after 16 SIGTTOU EINTR retries in a background 
         defer te_free(st)
         defer te_free(s)
 
-        assert IoTestPtySys.ptsname_r(master, te_opt_ptr(name_buf), 256) == 0
+        assert IoTestPtySys.ptsname_r(master, te_opt_ptr(name_buf), std.ffi.CSize.from_u64(256)) == 0
         let slave = IoTestPtySys.open_ptr(
             te_opt_ptr(name_buf), std.os.O_RDWR | o_noctty | std.os.O_CLOEXEC, 0,
         )

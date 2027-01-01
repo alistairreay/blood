@@ -230,6 +230,17 @@ test "q15 SIMD lane ops emit hardware intrinsics, saturation fixups, and portabl
     u_mac_off.simd_isa = SimdIsa.NeonCrypto; u_mac_off.target_attrs = TargetCpuAttrs { cpu: "apple-m1", features: "-rdm" }
     assert !emit_fn_unit(u_mac_off)?.contains("llvm.aarch64.neon.sqrdmlsh")
 
+    let u_a7 = ir_probe_unit(q15_wire(.MulQ15, 8u32, "armv7-unknown-linux-gnueabihf", 0x8d1eu64), [])?
+    u_a7.simd_isa = SimdIsa.Armv7Neon
+    let ir_a7 = emit_fn_unit(u_a7)?
+    assert ir_a7.contains("declare <8 x i16> @llvm.arm.neon.vqrdmulh.v8i16(<8 x i16>, <8 x i16>)")
+    assert ir_a7.contains("call <8 x i16> @llvm.arm.neon.vqrdmulh.v8i16")
+
+    let u_a7_add = ir_probe_unit(q15_wire(.MulQ15Add, 8u32, "armv7-unknown-linux-gnueabihf", 0x8d1fu64), [])?
+    u_a7_add.simd_isa = SimdIsa.Armv7Neon
+    let ir_a7_add = emit_fn_unit(u_a7_add)?
+    assert !ir_a7_add.contains("sqrdmlah") && !ir_a7_add.contains("vqrdmulh") && ir_a7_add.contains("ashr <8 x i32>")
+
     let u_wasm = ir_probe_unit(q15_wire(.MulQ15, 8u32, "wasm32-unknown-unknown", 0x8d0eu64), [])?
     u_wasm.simd_isa = SimdIsa.WasmSimd128
     let ir_wasm = emit_fn_unit(u_wasm)?

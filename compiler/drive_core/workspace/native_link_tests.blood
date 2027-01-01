@@ -559,3 +559,28 @@ test "FFI symbol gate checks local workspace deps reached without allow_ffi" {
         assert ffi_spec.libs == ["deplib"] && ffi_spec.native_callbacks == ["dep_cb"]
     }
 }
+
+test "Ffi.links matches linux-armv7 exact target and linux OS entries" {
+    provide { std.os.Libc } {
+        let d = mem_files()
+        let pkg: str = "Package {\n"
+        pkg.push("    name: \"arm_links\",\n")
+        pkg.push("    ffi: Ffi {\n")
+        pkg.push("        links: [\n")
+        pkg.push("            Link { libs: [\"commonlib\"] },\n")
+        pkg.push("            Link { target: \"linux\", libs: [\"linuxlib\"] },\n")
+        pkg.push("            Link { target: \"linux-armv7\", c_flags: [\"-DARMV7_EXACT=1\"], libs: [\"armv7lib\"] },\n")
+        pkg.push("            Link { target: \"linux-x64\", libs: [\"x64lib\"] },\n")
+        pkg.push("        ],\n")
+        pkg.push("    },\n")
+        pkg.push("}\n")
+        pkg_test_put(mut d, "repo/package.blood", pkg)?
+        pkg_test_put(mut d, "repo/main.blood", "namespace arm_links\npub fn main() -> u8 { 0 }\n")?
+        let arm = pkg_native_link(mut d, "repo", "main.blood", "linux-armv7")?
+        assert arm.libs == ["commonlib", "linuxlib", "armv7lib"]
+        assert arm.c_flags == ["-DARMV7_EXACT=1"]
+        let x64 = pkg_native_link(mut d, "repo", "main.blood", "linux-x64")?
+        assert x64.libs == ["commonlib", "linuxlib", "x64lib"]
+        assert x64.c_flags.len() == 0
+    }
+}

@@ -551,7 +551,7 @@ priv fn lane_sat_usmadd_intr(isa: SimdIsa, w: u64) -> Option<(str, u64)> {
         } else {
             .Some(("llvm.x86.ssse3.pmadd.ub.sw.128", 8))
         }
-        .Generic | .Neon | .NeonCrypto | .WasmSimd128 => .None
+        .Generic | .Armv7Neon | .Neon | .NeonCrypto | .WasmSimd128 => .None
     }
 }
 
@@ -719,7 +719,7 @@ priv fn emit_lane_bitcast(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: 
 priv fn lane_q15_is_x86(isa: SimdIsa) -> bool {
     match isa {
         SimdIsa.X86Ssse3 | SimdIsa.X86Avx2 | SimdIsa.X86Avx512Bw => true
-        SimdIsa.Generic | SimdIsa.Neon | SimdIsa.NeonCrypto | SimdIsa.WasmSimd128 => false
+        SimdIsa.Generic | SimdIsa.Armv7Neon | SimdIsa.Neon | SimdIsa.NeonCrypto | SimdIsa.WasmSimd128 => false
     }
 }
 
@@ -738,6 +738,7 @@ priv fn lane_q15_intr(isa: SimdIsa, w: u64, kind: LaneOpKind, rdm: bool) -> Opti
             else if kind is LaneOpKind.MulQ15Add { .Some(("llvm.aarch64.neon.sqrdmlah.v8i16", 8)) }
             else { .Some(("llvm.aarch64.neon.sqrdmlsh.v8i16", 8)) }
         } else { .Some(("llvm.aarch64.neon.sqrdmulh.v8i16", 8)) }
+        .Armv7Neon => if ternary { .None } else { .Some(("llvm.arm.neon.vqrdmulh.v8i16", 8)) }
         .WasmSimd128 => if ternary { .None } else { .Some(("llvm.wasm.q15mulr.sat.signed", 8)) }
         .Generic => .None
     }

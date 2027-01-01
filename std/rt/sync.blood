@@ -10486,9 +10486,7 @@ priv fn pool_block_hint_join(live_key: u64, cell: u64) {
         if page != 0u64 {
             let fp: u64 = std.rt.atomic_load_at<u64>(page + POOL_HOOK_OFF, .Acquire);
             if fp != 0u64 {
-                let _ = provide { PoolHookCall } {
-                    PoolHookCall.call(fp, POOL_HOOK_NATIVE_JOIN, page, live_key, cell, 0u64)
-                };
+                call_pool_hook(fp, POOL_HOOK_NATIVE_JOIN, page, live_key, cell, 0u64);
                 return ()
             }
             rt_trap(TRAP_REQUIRES_VIOLATION, 0u64);
@@ -10536,9 +10534,7 @@ pub fn pool_block_hint() {
     if page == 0u64 { return () }
     let fp: u64 = std.rt.atomic_load_at<u64>(page + POOL_HOOK_OFF, .Acquire);
     if fp == 0u64 { return () }
-    let _ = provide { PoolHookCall } {
-        PoolHookCall.call(fp, POOL_HOOK_BLOCK_HINT, page, 0u64, 0u64, 0u64)
-    };
+    call_pool_hook(fp, POOL_HOOK_BLOCK_HINT, page, 0u64, 0u64, 0u64);
 }
 
 /// [[pool_block_hint]]'s in-pool handoff body on `page`, reached via `POOL_HOOK_BLOCK_HINT`.
